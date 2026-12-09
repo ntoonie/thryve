@@ -1,6 +1,7 @@
 // Code-aware AI Chat API specifically for utilities
 import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 
 // Use higher-capacity model for code generation, can be overridden via env
 const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || process.env.GEMINI_MODEL || "gemini-flash-latest"
@@ -65,7 +66,38 @@ async function generateWithContinuation(modelName: string, prompt: string, exist
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { message, conversationHistory, utilityContext, action } = body
+    const { action } = body
+    let { message, conversationHistory, utilityContext } = body
+
+    const isLegacyChatAction = action === "create-chat" || action === "send-message"
+    if (action !== "deploy_version" && (!isLegacyChatAction || message !== undefined)) {
+      const guarded = guardTextInput({
+        value: message,
+        fieldName: "message",
+        maxLength: 5000,
+        allowEmpty: isLegacyChatAction,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return NextResponse.json({ error: guarded.error }, { status: 400 })
+      message = guarded.value
+      body.message = message
+    }
+
+    if (utilityContext && typeof utilityContext === "object") {
+      utilityContext = { ...utilityContext }
+      for (const field of ["file_name", "file_size", "status"] as const) {
+        if (typeof utilityContext[field] === "string") {
+          utilityContext[field] = sanitizeString(utilityContext[field], { maxLength: 5000 })
+        }
+      }
+    }
+
+    if (Array.isArray(conversationHistory)) {
+      conversationHistory = conversationHistory.map((historyMessage: any) => ({
+        ...historyMessage,
+        content: sanitizeString(historyMessage?.content, { maxLength: 5000 }),
+      }))
+    }
 
     console.log("[Utilities-AI] Processing code-aware request:", {
       action,
@@ -152,7 +184,9 @@ export async function POST(request: NextRequest) {
 
     // For code-aware functionality, we'll work with the data passed from the client
     // since client-side has proper authentication context
-    let existingCode = utilityContext?.generated_code || null
+    let existingCode = typeof utilityContext?.generated_code === "string"
+      ? sanitizeString(utilityContext.generated_code, { maxLength: 200_000 })
+      : utilityContext?.generated_code || null
     
     console.log("[Utilities-AI] Using client-provided context:", {
       hasGeneratedCode: !!existingCode,
