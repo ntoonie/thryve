@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
     if (typeof category === "string") category = sanitizeString(category, { maxLength: 5000 })
     if (typeof priority === "string") priority = sanitizeString(priority, { maxLength: 5000 })
     if (typeof trendId === "string") trendId = sanitizeString(trendId, { maxLength: 5000 })
+    if (typeof userId === "string") userId = sanitizeString(userId, { maxLength: 5000 })
 
     // Sanitize prompt to eliminate any BPI mentions
     const cleanPrompt = prompt

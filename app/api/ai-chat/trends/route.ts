@@ -90,6 +90,9 @@ export async function POST(request: NextRequest) {
       body.message = guarded.value
     }
 
+    if (typeof body.context_type === "string") {
+      body.context_type = sanitizeString(body.context_type, { maxLength: 5000 })
+    }
     if (typeof body.context_id === "string") {
       body.context_id = sanitizeString(body.context_id, { maxLength: 5000 })
     }
