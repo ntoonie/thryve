@@ -170,8 +170,8 @@ function formatNewsDate(dateString: string): string {
 }
 
 export function NewsSection() {
-  const [items, setItems] = useState<NewsItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const [items, setItems] = useState<NewsItem[]>(() => getCachedNews()?.items?.slice(0, 6) || [])
+  const [loading, setLoading] = useState<boolean>(() => !(getCachedNews()?.items?.length))
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)

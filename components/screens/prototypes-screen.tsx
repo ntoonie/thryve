@@ -82,8 +82,8 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   const [searchQuery, setSearchQuery] = useState("")
   const [sortBy, setSortBy] = useState<SortOption>("newest")
   const [currentPage, setCurrentPage] = useState(1)
-  const [prototypes, setPrototypes] = useState<Prototype[]>([])
-  const [loading, setLoading] = useState(true)
+  const [prototypes, setPrototypes] = useState<Prototype[]>(() => getCachedPrototypes<Prototype>())
+  const [loading, setLoading] = useState<boolean>(() => getCachedPrototypes<Prototype>().length === 0)
   const [generating, setGenerating] = useState(false)
   const [processingTrends, setProcessingTrends] = useState<Set<string>>(new Set()) // Track trends being processed
   const [lastAutoCheckTime, setLastAutoCheckTime] = useState<number>(0) // Debounce auto-generation
@@ -208,8 +208,13 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
 
   useEffect(() => {
     console.log("[PROTOTYPES-SCREEN] Component mounted - running initial effects")
-    fetchPrototypes()
+    const hasCached = getCachedPrototypes<Prototype>().length > 0
+    fetchPrototypes(hasCached)
     checkAndGenerateFromAutoTrends()
+
+    const handleTabReturn = () => fetchPrototypes(true)
+    window.addEventListener("switch-to-prototypes", handleTabReturn)
+    return () => window.removeEventListener("switch-to-prototypes", handleTabReturn)
   }, [])
 
   // Auto-refresh when any prototype is in 'Generating' status

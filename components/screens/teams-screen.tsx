@@ -21,7 +21,7 @@ export function TeamsScreen() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
-  const [teams, setTeams] = useState<any[]>([])
+  const [teams, setTeams] = useState<any[]>(() => getCachedWorkspaces<any>())
 
   const getAuthHeaders = async (): Promise<Record<string, string>> => {
     try {
@@ -92,12 +92,12 @@ export function TeamsScreen() {
   }
 
   useEffect(() => {
-    fetchTeams()
+    fetchTeams(getCachedWorkspaces<any>().length > 0)
   }, [])
 
-  const fetchTeams = async () => {
+  const fetchTeams = async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       console.log("[Teams-Screen] Fetching teams using client-side approach")
       
       // Use client-side database operations like trends

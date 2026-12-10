@@ -10,6 +10,7 @@ import {
   getCachedTrends,
   getCachedUtilities,
   getCachedWorkspaces,
+  getOfflineReadinessSummary,
   isNetworkOfflineError,
   saveCachedAuthUser,
   saveCachedChatConversations,
@@ -105,5 +106,25 @@ describe("offline-cache", () => {
 
     vi.stubGlobal("navigator", { onLine: false })
     expect(isNetworkOfflineError(new Error("Anything"))).toBe(true)
+  })
+
+  it("summarizes offline cache readiness counts accurately", async () => {
+    const storage = createMockStorage()
+    saveCachedPrototypes([{ id: "p-1", status: "Ready" }, { id: "p-2", status: "Failed" }], storage)
+    saveCachedUtilities([{ id: "ut-1", status: "ready" }], storage)
+    saveCachedChatConversations([{ id: "c-1" }], storage)
+    saveCachedTrends([{ id: "t-1" }], storage)
+    saveCachedWorkspaces([{ id: "w-1" }], storage)
+
+    const summary = await getOfflineReadinessSummary(storage)
+    expect(summary.prototypesCount).toBe(2)
+    expect(summary.readyPrototypesCount).toBe(1)
+    expect(summary.utilitiesCount).toBe(1)
+    expect(summary.readyUtilitiesCount).toBe(1)
+    expect(summary.conversationsCount).toBe(1)
+    expect(summary.trendsCount).toBe(1)
+    expect(summary.workspacesCount).toBe(1)
+    expect(summary.missingPreviewsCount).toBe(2)
+    expect(summary.isComplete).toBe(false)
   })
 })

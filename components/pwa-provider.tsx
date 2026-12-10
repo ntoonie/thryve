@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react"
 import { WifiOff } from "lucide-react"
 import { toast } from "sonner"
+import { supabase } from "@/lib/supabase"
+import { notifyOfflineCacheUpdated, warmAllOfflineCaches } from "@/lib/offline-cache"
 
 export function useOnlineStatus(): boolean {
   const [isOnline, setIsOnline] = useState<boolean>(() => {
@@ -27,6 +29,7 @@ export function useOnlineStatus(): boolean {
 export function PwaProvider() {
   const isOnline = useOnlineStatus()
   const wasOfflineRef = useRef(false)
+  const warmedRef = useRef(false)
 
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return
@@ -35,11 +38,28 @@ export function PwaProvider() {
       .register("/sw.js", { scope: "/" })
       .then((registration) => {
         registration.update().catch(() => null)
+        notifyOfflineCacheUpdated()
       })
       .catch((err) => {
         console.warn("[PWA] Service worker registration failed:", err)
       })
   }, [])
+
+  useEffect(() => {
+    if (!isOnline || warmedRef.current) return
+    const timer = setTimeout(async () => {
+      warmedRef.current = true
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession()
+        await warmAllOfflineCaches(session?.access_token)
+      } catch {
+        await warmAllOfflineCaches().catch(() => null)
+      }
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [isOnline])
 
   useEffect(() => {
     if (!isOnline) {

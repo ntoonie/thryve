@@ -2,6 +2,8 @@
 
 const CACHE_PREFIX = "thryve.offline."
 export const OFFLINE_CACHE_NAME = "thryve-offline-v1"
+export const SHELL_CACHE_NAME = "thryve-shell-v1"
+export const OFFLINE_CACHE_EVENT = "thryve-offline-cache-updated"
 
 export const OFFLINE_KEYS = {
   AUTH_USER: `${CACHE_PREFIX}auth_user`,
@@ -13,6 +15,7 @@ export const OFFLINE_KEYS = {
   TRENDS: `${CACHE_PREFIX}trends`,
   NEWS: `${CACHE_PREFIX}news`,
   WORKSPACES: `${CACHE_PREFIX}workspaces`,
+  PWA_READY_AT: `${CACHE_PREFIX}pwa_ready_at`,
 } as const
 
 export interface CachedAuthUser {
@@ -199,11 +202,20 @@ export function clearUserOfflineCaches(customStorage?: Storage): void {
  * Pre-warms Cache Storage with GET responses (e.g., prototype & dashboard HTML previews)
  * so previously generated artifacts load seamlessly offline inside iframes.
  */
+export function notifyOfflineCacheUpdated(): void {
+  if (typeof window === "undefined") return
+  try {
+    window.dispatchEvent(new CustomEvent(OFFLINE_CACHE_EVENT))
+  } catch {
+    // Ignore event dispatch failures
+  }
+}
+
 export async function prewarmOfflineUrls(urls: string[]): Promise<void> {
   if (typeof window === "undefined" || !("caches" in window) || !isBrowserOnline()) return
   const unique = Array.from(
     new Set(urls.filter((u) => typeof u === "string" && u.startsWith("/api/"))),
-  ).slice(0, 20)
+  ).slice(0, 30)
   if (unique.length === 0) return
 
   try {
@@ -218,7 +230,241 @@ export async function prewarmOfflineUrls(urls: string[]): Promise<void> {
         }
       }),
     )
+    notifyOfflineCacheUpdated()
   } catch (err) {
     console.warn("[OfflineCache] Pre-warm skipped:", err)
   }
+}
+
+export interface OfflineReadinessSummary {
+  isComplete: boolean
+  swSupported: boolean
+  swActive: boolean
+  shellCached: boolean
+  shellAssetsCount: number
+  prototypesCount: number
+  readyPrototypesCount: number
+  utilitiesCount: number
+  readyUtilitiesCount: number
+  conversationsCount: number
+  trendsCount: number
+  workspacesCount: number
+  newsCount: number
+  previewsCachedCount: number
+  missingPreviewsCount: number
+  lastSyncedAt: string | null
+}
+
+export async function getOfflineReadinessSummary(customStorage?: Storage): Promise<OfflineReadinessSummary> {
+  const prototypes = getCachedPrototypes<any>(customStorage)
+  const utilities = getCachedUtilities<any>(customStorage)
+  const conversations = getCachedChatConversations<any>(customStorage)
+  const trends = getCachedTrends<any>(customStorage)
+  const workspaces = getCachedWorkspaces<any>(customStorage)
+  const news = getCachedNews(customStorage)
+  const lastSyncedAt = readCachedJson<string>(OFFLINE_KEYS.PWA_READY_AT, customStorage)
+
+  const readyProtoUrls = prototypes
+    .filter((p) => p?.status === "Ready" && (!p.v0_url || String(p.v0_url).startsWith("/api/")))
+    .map((p) => p.v0_url || `/api/prototypes/preview/${p.id}`)
+  const readyUtilUrls = utilities
+    .filter((u) => u?.status === "ready" && (!u.dashboardUrl || String(u.dashboardUrl).startsWith("/api/")))
+    .map((u) => u.dashboardUrl || `/api/utilities/dashboard/${u.id}`)
+  const expectedPreviewUrls = Array.from(new Set([...readyProtoUrls, ...readyUtilUrls])).slice(0, 30)
+
+  let swSupported = false
+  let swActive = false
+  let shellAssetsCount = 0
+  let shellCached = false
+  let previewsCachedCount = 0
+  let missingPreviewsCount = expectedPreviewUrls.length
+
+  if (typeof window !== "undefined") {
+    swSupported = "serviceWorker" in navigator
+    if (swSupported) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration("/")
+        swActive = Boolean(navigator.serviceWorker.controller || reg?.active)
+      } catch {
+        swActive = Boolean(navigator.serviceWorker.controller)
+      }
+    }
+
+    if ("caches" in window) {
+      try {
+        const shellCache = await window.caches.open(SHELL_CACHE_NAME)
+        const shellKeys = await shellCache.keys()
+        shellAssetsCount = shellKeys.length
+        const shellPaths = shellKeys.map((r) => new URL(r.url).pathname)
+        shellCached = shellPaths.includes("/") && shellPaths.includes("/manifest.json")
+
+        const apiCache = await window.caches.open(OFFLINE_CACHE_NAME)
+        const apiKeys = await apiCache.keys()
+        const apiPathSet = new Set(apiKeys.map((r) => new URL(r.url).pathname))
+        previewsCachedCount = Array.from(apiPathSet).filter(
+          (p) => p.startsWith("/api/prototypes/preview/") || p.startsWith("/api/utilities/dashboard/"),
+        ).length
+        missingPreviewsCount = expectedPreviewUrls.filter((u) => !apiPathSet.has(u)).length
+      } catch {
+        // Ignore Cache Storage access errors
+      }
+    }
+  }
+
+  const hasSyncedOnce = Boolean(lastSyncedAt)
+  const isComplete =
+    swActive &&
+    shellCached &&
+    hasSyncedOnce &&
+    missingPreviewsCount === 0
+
+  return {
+    isComplete,
+    swSupported,
+    swActive,
+    shellCached,
+    shellAssetsCount,
+    prototypesCount: prototypes.length,
+    readyPrototypesCount: readyProtoUrls.length,
+    utilitiesCount: utilities.length,
+    readyUtilitiesCount: readyUtilUrls.length,
+    conversationsCount: conversations.length,
+    trendsCount: trends.length,
+    workspacesCount: workspaces.length,
+    newsCount: news?.items?.length || 0,
+    previewsCachedCount,
+    missingPreviewsCount,
+    lastSyncedAt,
+  }
+}
+
+/**
+ * Syncs app shell assets, user lists (prototypes, dashboards, chats, workspaces, news),
+ * recent conversation threads, and HTML preview URLs into offline caches.
+ */
+export async function warmAllOfflineCaches(accessToken?: string): Promise<OfflineReadinessSummary> {
+  if (typeof window === "undefined" || !isBrowserOnline()) {
+    return getOfflineReadinessSummary()
+  }
+
+  const headers: Record<string, string> = {}
+  if (accessToken) {
+    headers["Authorization"] = `Bearer ${accessToken}`
+  }
+
+  if ("caches" in window) {
+    try {
+      const shellCache = await window.caches.open(SHELL_CACHE_NAME)
+      const shellUrls = ["/", "/manifest.json", "/icon.svg", "/icon-192x192.png", "/icon-512x512.png", "/apple-touch-icon.png"]
+      await Promise.allSettled(
+        shellUrls.map(async (u) => {
+          const hit = await shellCache.match(u)
+          if (hit) return
+          const res = await fetch(u, { credentials: "same-origin" })
+          if (res.ok) await shellCache.put(u, res.clone())
+        }),
+      )
+    } catch {
+      // Ignore shell cache warm error
+    }
+  }
+
+  const user = getCachedAuthUser()
+  const protoUrl = user?.id ? `/api/prototypes/generate?userId=${encodeURIComponent(user.id)}` : "/api/prototypes/generate"
+
+  const [protoRes, utilRes, chatRes, wsRes, newsRes] = await Promise.allSettled([
+    fetch(protoUrl, { headers, credentials: "same-origin", cache: "no-store" }),
+    fetch("/api/utilities", { headers, credentials: "same-origin", cache: "no-store" }),
+    fetch("/api/ai-chat/history", { headers, credentials: "same-origin", cache: "no-store" }),
+    fetch("/api/workspaces", { headers, credentials: "same-origin", cache: "no-store" }),
+    fetch("/api/news", { headers, credentials: "same-origin", cache: "no-store" }),
+  ])
+
+  const previewUrls: string[] = []
+
+  if (protoRes.status === "fulfilled" && protoRes.value.ok) {
+    try {
+      const data = await protoRes.value.json()
+      const list = Array.isArray(data.prototypes) ? data.prototypes : []
+      saveCachedPrototypes(list)
+      list
+        .filter((p: any) => p?.status === "Ready")
+        .forEach((p: any) => previewUrls.push(p.v0_url || `/api/prototypes/preview/${p.id}`))
+    } catch {}
+  }
+
+  if (utilRes.status === "fulfilled" && utilRes.value.ok) {
+    try {
+      const data = await utilRes.value.json()
+      const list = Array.isArray(data.utilities) ? data.utilities : []
+      const mapped = list.map((item: any) => ({
+        id: item.id,
+        name: item.file_name,
+        size: typeof item.file_size === "number" ? `${Math.max(1, Math.round(item.file_size / 1024))} KB` : item.file_size || "1 KB",
+        uploadedAt: "Cached",
+        charts: item.charts_count || 4,
+        status: item.status || "ready",
+        dashboardUrl: item.dashboard_url,
+        dashboardExpiresAt: item.dashboard_expires_at,
+        fileLink: item.file_link,
+        generatedCode: item.generated_code,
+      }))
+      if (mapped.length > 0 || getCachedUtilities().length === 0) {
+        saveCachedUtilities(mapped)
+      }
+      list
+        .filter((u: any) => u?.status === "ready")
+        .forEach((u: any) => previewUrls.push(u.dashboard_url || `/api/utilities/dashboard/${u.id}`))
+    } catch {}
+  }
+
+  if (chatRes.status === "fulfilled" && chatRes.value.ok) {
+    try {
+      const data = await chatRes.value.json()
+      const conversations = Array.isArray(data.conversations) ? data.conversations : []
+      saveCachedChatConversations(conversations)
+      await Promise.allSettled(
+        conversations.slice(0, 15).map(async (conv: any) => {
+          if (!conv?.id || getCachedChatMessages(conv.id).length > 0) return
+          const msgRes = await fetch(`/api/ai-chat/history?conversationId=${encodeURIComponent(conv.id)}`, {
+            headers,
+            credentials: "same-origin",
+            cache: "no-store",
+          })
+          if (msgRes.ok) {
+            const msgData = await msgRes.json()
+            if (Array.isArray(msgData.messages)) {
+              saveCachedChatMessages(conv.id, msgData.messages)
+            }
+          }
+        }),
+      )
+    } catch {}
+  }
+
+  if (wsRes.status === "fulfilled" && wsRes.value.ok) {
+    try {
+      const data = await wsRes.value.json()
+      if (Array.isArray(data.teams)) {
+        saveCachedWorkspaces(data.teams)
+      }
+    } catch {}
+  }
+
+  if (newsRes.status === "fulfilled" && newsRes.value.ok) {
+    try {
+      const data = await newsRes.value.json()
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        saveCachedNews({ items: data.items.slice(0, 10), updatedAt: new Date().toISOString() })
+      }
+    } catch {}
+  }
+
+  if (previewUrls.length > 0) {
+    await prewarmOfflineUrls(previewUrls)
+  }
+
+  saveCachedJson(OFFLINE_KEYS.PWA_READY_AT, new Date().toISOString())
+  notifyOfflineCacheUpdated()
+  return getOfflineReadinessSummary()
 }

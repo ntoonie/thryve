@@ -70,11 +70,11 @@ function normalizeDashboardUrl(url: string): string {
 type SortOption = "newest" | "oldest" | "name" | "size" | "status"
 
 export function UtilitiesScreen() {
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([])
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>(() => getCachedUtilities<UploadedFile>())
   const [dashboardUrl, setDashboardUrl] = useState<string | null>(null)
   const [dashboardFileName, setDashboardFileName] = useState<string>("")
   const [clickedAskYve, setClickedAskYve] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState<boolean>(() => getCachedUtilities<UploadedFile>().length === 0)
   const [showVersionHistory, setShowVersionHistory] = useState<string | null>(null)
   const [versions, setVersions] = useState<any[]>([])
   const [redeployingFiles, setRedeployingFiles] = useState<Set<string>>(new Set())
@@ -92,9 +92,10 @@ export function UtilitiesScreen() {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Load utilities on component mount
+  // Load utilities on component mount (silently if already cached)
   useEffect(() => {
-    loadExistingUtilities()
+    const hasCached = getCachedUtilities<UploadedFile>().length > 0
+    loadExistingUtilities(hasCached)
   }, [])
 
   // Handle view dashboard request from AI chat or switch-to-utilities event
@@ -117,7 +118,10 @@ export function UtilitiesScreen() {
 
     handlePendingDashboard()
 
-    const eventHandler = () => handlePendingDashboard()
+    const eventHandler = () => {
+      handlePendingDashboard()
+      loadExistingUtilities(true)
+    }
     window.addEventListener("switch-to-utilities", eventHandler)
 
     return () => {
@@ -125,9 +129,9 @@ export function UtilitiesScreen() {
     }
   }, [uploadedFiles])
 
-  const loadExistingUtilities = async () => {
+  const loadExistingUtilities = async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       if (!isBrowserOnline()) {
         const cached = getCachedUtilities<UploadedFile>()
         if (cached.length > 0) {

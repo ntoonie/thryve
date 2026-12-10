@@ -2,7 +2,18 @@
 
 import { useState, useEffect } from "react"
 import type { ReactNode } from "react"
-import { Bell, Lightbulb, User, Shield, HelpCircle, LogOut, ChevronRight } from "lucide-react"
+import {
+  Bell,
+  Lightbulb,
+  User,
+  Shield,
+  HelpCircle,
+  LogOut,
+  ChevronRight,
+  HardDriveDownload,
+  CheckCircle2,
+  RefreshCw,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
@@ -11,10 +22,14 @@ import { Slider } from "@/components/ui/slider"
 import { supabase } from "@/lib/supabase"
 import { readProfilePrefs, writeProfilePrefs } from "@/lib/profile-prefs"
 import {
+  OFFLINE_CACHE_EVENT,
+  type OfflineReadinessSummary,
   getCachedAuthUser,
   getCachedProfile,
+  getOfflineReadinessSummary,
   isBrowserOnline,
   saveCachedProfile,
+  warmAllOfflineCaches,
 } from "@/lib/offline-cache"
 import { toast } from "sonner"
 import {
@@ -46,6 +61,50 @@ export function ProfileScreen() {
   const [editLastName, setEditLastName] = useState("")
   const [savingProfile, setSavingProfile] = useState(false)
   const [modalNotice, setModalNotice] = useState("")
+  const [offlineSummary, setOfflineSummary] = useState<OfflineReadinessSummary | null>(null)
+  const [syncingOffline, setSyncingOffline] = useState(false)
+
+  useEffect(() => {
+    const refreshSummary = () => {
+      getOfflineReadinessSummary()
+        .then(setOfflineSummary)
+        .catch(() => null)
+    }
+
+    refreshSummary()
+    window.addEventListener(OFFLINE_CACHE_EVENT, refreshSummary)
+    window.addEventListener("online", refreshSummary)
+    window.addEventListener("offline", refreshSummary)
+    return () => {
+      window.removeEventListener(OFFLINE_CACHE_EVENT, refreshSummary)
+      window.removeEventListener("online", refreshSummary)
+      window.removeEventListener("offline", refreshSummary)
+    }
+  }, [])
+
+  const handleSyncOfflineCache = async () => {
+    if (!isBrowserOnline()) {
+      toast.info("You are offline. Reconnect to sync fresh items for offline use.")
+      return
+    }
+    setSyncingOffline(true)
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+      const next = await warmAllOfflineCaches(session?.access_token)
+      setOfflineSummary(next)
+      toast.success(
+        next.isComplete
+          ? "PWA offline cache is complete and ready!"
+          : "Offline cache updated.",
+      )
+    } catch {
+      toast.error("Failed to sync offline cache")
+    } finally {
+      setSyncingOffline(false)
+    }
+  }
 
   useEffect(() => {
     const fetchUserProfile = async () => {
@@ -383,7 +442,7 @@ export function ProfileScreen() {
 
   return (
     <div className="p-4 pb-24 lg:pb-6 space-y-6 lg:pl-8 lg:pr-8 xl:pl-12 xl:pr-12">
-      <div className="mb-6">
+      <div className="mb-6 pr-12 lg:pr-0">
         <h1 className="text-2xl font-bold text-[#7A1216] mb-2">Profile</h1>
         <p className="text-sm text-gray-600">Manage your account and preferences</p>
       </div>
@@ -487,18 +546,81 @@ export function ProfileScreen() {
         </div>
       ))}
 
-      <Card className="border-red-200">
-        <CardContent className="p-4">
-          <Button
-            variant="ghost"
-            className="w-full justify-start text-red-600 hover:text-red-700 hover:bg-red-50"
-            onClick={handleSignOut}
-          >
-            <LogOut className="w-5 h-5 mr-3" />
-            Sign out
-          </Button>
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+        <Card className="border-red-200 flex items-center">
+          <CardContent className="p-4 w-full">
+            <Button
+              variant="ghost"
+              className="w-full justify-start text-red-600 hover:text-red-700 hover:bg-red-50"
+              onClick={handleSignOut}
+            >
+              <LogOut className="w-5 h-5 mr-3" />
+              Sign out
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="border-gray-200 md:ml-auto w-full">
+          <CardContent className="p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {offlineSummary?.isComplete ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <HardDriveDownload className="w-4 h-4 text-[#7A1216] shrink-0" />
+                )}
+                <span className="text-sm font-semibold text-gray-900">Offline PWA Cache</span>
+              </div>
+              <span
+                className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                  offlineSummary?.isComplete
+                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                    : "bg-amber-50 text-amber-700 border border-amber-200"
+                }`}
+              >
+                {offlineSummary?.isComplete ? "Ready Offline" : "Syncing Cache"}
+              </span>
+            </div>
+
+            {offlineSummary ? (
+              <div className="text-xs text-gray-600 space-y-1">
+                <p>
+                  Shell &amp; Menus:{" "}
+                  <span className="font-medium text-gray-800">
+                    {offlineSummary.swActive && offlineSummary.shellCached ? "Cached" : "Preparing"}
+                  </span>{" "}
+                  · Previews:{" "}
+                  <span className="font-medium text-gray-800">{offlineSummary.previewsCachedCount} cached</span>
+                </p>
+                <p className="text-[11px] text-gray-500">
+                  {offlineSummary.prototypesCount} prototypes · {offlineSummary.utilitiesCount} analytics ·{" "}
+                  {offlineSummary.conversationsCount} chats · {offlineSummary.trendsCount} trends ·{" "}
+                  {offlineSummary.workspacesCount} workspaces
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-500">Checking cached menus and offline bundles...</p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-100">
+              <span className="text-[11px] text-gray-500">
+                AI generation, uploads &amp; search require internet.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleSyncOfflineCache}
+                disabled={syncingOffline}
+                className="h-7 px-2.5 text-xs shrink-0"
+              >
+                <RefreshCw className={`w-3 h-3 mr-1 ${syncingOffline ? "animate-spin" : ""}`} />
+                {syncingOffline ? "Syncing" : "Sync"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
       <div className="text-center text-xs text-gray-500 pb-4">Thryve v1.0.0</div>
 

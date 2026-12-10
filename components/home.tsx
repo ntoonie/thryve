@@ -130,6 +130,7 @@ function setHasViewedOnboarding(): void {
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState("prototypes")
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(["prototypes"]))
   const [showSplash, setShowSplash] = useState(() => {
     if (typeof window === "undefined") return true
     if (getHasViewedOnboarding() && sessionStorage.getItem("thryve_splash_seen") === "true") {
@@ -141,6 +142,8 @@ export default function Home() {
   const [showAuthFade, setShowAuthFade] = useState(false)
   const [authState, setAuthState] = useState<AuthState>("loading")
   const previousTabRef = useRef("prototypes")
+  const tabScrollRef = useRef<Record<string, number>>({})
+  const prevActiveTabRef = useRef("prototypes")
   const [globalTrends, setGlobalTrends] = useState<any[]>([])
   const screenContainerRef = useRef<HTMLDivElement>(null)
   const [debugInfo, setDebugInfo] = useState<DebugInfo>({
@@ -475,33 +478,25 @@ export default function Home() {
   }, [authState])
 
   useEffect(() => {
-    const resetAllScrollPositions = () => {
-      // Reset main screen container
-      if (screenContainerRef.current) {
-        screenContainerRef.current.scrollTop = 0
-      }
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev
+      const next = new Set(prev)
+      next.add(activeTab)
+      return next
+    })
 
-      // Reset window/document scroll position
-      window.scrollTo(0, 0)
-      document.documentElement.scrollTop = 0
-      document.body.scrollTop = 0
-
-      // Reset any other potential scroll containers
-      const scrollableElements = document.querySelectorAll("[data-chat-container], .overflow-y-auto, .overflow-auto")
-      scrollableElements.forEach((element) => {
-        if (element instanceof HTMLElement) {
-          element.scrollTop = 0
+    const container = screenContainerRef.current
+    const prevTab = prevActiveTabRef.current
+    if (container && prevTab !== activeTab) {
+      tabScrollRef.current[prevTab] = container.scrollTop
+      const savedTop = tabScrollRef.current[activeTab] ?? 0
+      requestAnimationFrame(() => {
+        if (screenContainerRef.current) {
+          screenContainerRef.current.scrollTop = savedTop
         }
       })
     }
-
-    // Immediate reset
-    resetAllScrollPositions()
-
-    // Delayed reset to handle any async rendering
-    const timeoutId = setTimeout(resetAllScrollPositions, 50)
-
-    return () => clearTimeout(timeoutId)
+    prevActiveTabRef.current = activeTab
   }, [activeTab])
 
   const renderAuthScreen = () => {
@@ -529,22 +524,42 @@ export default function Home() {
   }
 
   const renderScreen = () => {
-    switch (activeTab) {
-      case "prototypes":
-        return <PrototypesScreen />
-      case "trends":
-        return <TrendsScreen trends={globalTrends} onTrendsUpdated={refreshGlobalTrends} />
-      case "utilities":
-        return <UtilitiesScreen />
-      case "ai-chat":
-        return <AIChatScreen />
-      case "teams":
-        return <TeamsScreen />
-      case "profile":
-        return <ProfileScreen />
-      default:
-        return <PrototypesScreen />
-    }
+    const isVisited = (tab: string) => visitedTabs.has(tab) || activeTab === tab
+
+    return (
+      <>
+        {isVisited("prototypes") && (
+          <div className={activeTab === "prototypes" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "prototypes"}>
+            <PrototypesScreen />
+          </div>
+        )}
+        {isVisited("trends") && (
+          <div className={activeTab === "trends" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "trends"}>
+            <TrendsScreen trends={globalTrends} onTrendsUpdated={refreshGlobalTrends} />
+          </div>
+        )}
+        {isVisited("utilities") && (
+          <div className={activeTab === "utilities" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "utilities"}>
+            <UtilitiesScreen />
+          </div>
+        )}
+        {isVisited("ai-chat") && (
+          <div className={activeTab === "ai-chat" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "ai-chat"}>
+            <AIChatScreen />
+          </div>
+        )}
+        {isVisited("teams") && (
+          <div className={activeTab === "teams" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "teams"}>
+            <TeamsScreen />
+          </div>
+        )}
+        {isVisited("profile") && (
+          <div className={activeTab === "profile" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "profile"}>
+            <ProfileScreen />
+          </div>
+        )}
+      </>
+    )
   }
 
   const refreshGlobalTrends = async () => {
@@ -650,39 +665,38 @@ export default function Home() {
   }
 
   return (
-  <div className="min-h-screen bg-gray-50 flex flex-col">
+  <div className="min-h-screen bg-white lg:bg-gray-50 flex flex-col">
       <div className="lg:flex lg:min-h-screen">
         <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
 
-    <div className="lg:flex-1 flex-1 relative lg:ml-64">{/* shift content right by sidebar width on desktop */}
-          {/* Mobile profile button (hidden on lg) */}
-          <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-4 z-30 lg:hidden">
-            <button
-              onClick={handleMobileProfileToggle}
-              aria-label={activeTab === "profile" ? "Close profile" : "Open profile"}
-              aria-pressed={activeTab === "profile"}
-              className={`p-2 rounded-full border shadow-sm active:scale-95 ${
-                activeTab === "profile"
-                  ? "bg-[#7A1216] text-white border-[#7A1216]"
-                  : "bg-white/95 backdrop-blur-sm text-gray-700 border-gray-200 hover:bg-white"
-              }`}
-            >
-              <User size={20} />
-            </button>
-          </div>
+        <div className="lg:flex-1 flex-1 relative lg:ml-64 flex flex-col h-screen lg:h-auto">{/* shift content right by sidebar width on desktop */}
+          {/* Mobile iOS safe-area status bar shield */}
+          <div className="h-[env(safe-area-inset-top)] w-full bg-white shrink-0 lg:hidden" />
 
           <div
             ref={screenContainerRef}
-            className="lg:min-h-screen lg:bg-white lg:p-6 h-screen overflow-y-auto"
+            className="relative flex-1 lg:min-h-screen lg:bg-white lg:p-6 overflow-y-auto"
             style={{ scrollBehavior: "auto" }}
           >
+            {/* Mobile profile button inside header scroll flow (never hovers over scrolled switches) */}
+            <div className="absolute top-3 right-4 z-30 lg:hidden">
+              <button
+                onClick={handleMobileProfileToggle}
+                aria-label={activeTab === "profile" ? "Close profile" : "Open profile"}
+                aria-pressed={activeTab === "profile"}
+                className={`p-2 rounded-full border shadow-sm active:scale-95 ${
+                  activeTab === "profile"
+                    ? "bg-[#7A1216] text-white border-[#7A1216]"
+                    : "bg-white/95 backdrop-blur-sm text-gray-700 border-gray-200 hover:bg-white"
+                }`}
+              >
+                <User size={20} />
+              </button>
+            </div>
+
             {renderScreen()}
           </div>
         </div>
-      </div>
-
-      <div className="lg:hidden">
-        <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
       </div>
     </div>
   )
