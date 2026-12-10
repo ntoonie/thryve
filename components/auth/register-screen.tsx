@@ -57,6 +57,7 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           department: department,
+          redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
         }),
       })
 

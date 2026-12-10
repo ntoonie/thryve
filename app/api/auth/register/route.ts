@@ -1,11 +1,12 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { supabase } from "@/lib/supabase"
 import type { RegisterData } from "@/lib/supabase"
+import { resolveAuthRedirectUrl } from "@/lib/auth-redirect"
 
 export async function POST(request: NextRequest) {
   try {
-    const body: RegisterData = await request.json()
-    const { email, password, firstName, lastName, department } = body
+    const body: RegisterData & { redirectTo?: string } = await request.json()
+    const { email, password, firstName, lastName, department, redirectTo } = body
 
     // Validate required fields
     if (!email || !password || !firstName || !lastName || !department) {
@@ -29,11 +30,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid department" }, { status: 400 })
     }
 
+    const emailRedirectTo = resolveAuthRedirectUrl(request, redirectTo)
+
     // Register user with Supabase Auth
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
+        emailRedirectTo,
         data: {
           first_name: firstName,
           last_name: lastName,

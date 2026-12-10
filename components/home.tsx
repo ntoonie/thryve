@@ -17,6 +17,7 @@ import { ProfileScreen } from "@/components/screens/profile-screen"
 // Profile lives in sidebar on desktop; restored dedicated button/modal on mobile
 import { OnboardingScreen } from "@/components/onboarding-screen"
 import { HOME_MIN_WEEKLY_TRENDS, shouldRefreshTrends } from "@/lib/trend-refresh"
+import { toast } from "sonner"
 
 type AuthState = "login" | "register" | "forgot-password" | "authenticated" | "loading"
 
@@ -192,6 +193,28 @@ export default function Home() {
       }
 
       try {
+        // Complete PKCE code exchange or surface verification errors if redirected back from email link
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href)
+          const authCode = url.searchParams.get("code")
+          const errorDesc =
+            url.searchParams.get("error_description") ||
+            new URLSearchParams(window.location.hash.replace(/^#/, "")).get("error_description")
+
+          if (errorDesc) {
+            toast.error(decodeURIComponent(errorDesc.replace(/\+/g, " ")))
+            window.history.replaceState({}, "", url.pathname)
+          } else if (authCode) {
+            const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(authCode)
+            window.history.replaceState({}, "", url.pathname)
+            if (exchangeError) {
+              toast.error(exchangeError.message || "Email verification link expired or invalid.")
+            } else {
+              toast.success("Email verified! Welcome to Thryve.")
+            }
+          }
+        }
+
         console.log("Checking auth session...")
         const {
           data: { session },
