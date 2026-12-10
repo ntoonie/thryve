@@ -1014,21 +1014,27 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                         <Lightbulb className="w-4 h-4 mr-2" />
                         View Prototype
                       </Button>
-                      {prototype.v0_project_id && (
-                        <Button
-                          onClick={() => setV0ChatModal({ isOpen: true, prototype })}
-                          variant="outline"
-                          className="flex-1 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
-                        >
-                          <div className="w-2 h-2 bg-yellow-500 rounded-full mr-2"></div>
-                          <img
-                            src="assets/yve_splash_smile_1.svg"
-                            alt="Ask Yve"
-                            className="w-4 h-4 mr-2"
-                          />
-                          Ask Yve
-                        </Button>
-                      )}
+                      <Button
+                        onClick={() =>
+                          setV0ChatModal({
+                            isOpen: true,
+                            prototype: {
+                              ...prototype,
+                              v0_project_id: prototype.v0_project_id || prototype.id,
+                            },
+                          })
+                        }
+                        variant="outline"
+                        className="flex-1 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <div className="w-2 h-2 bg-yellow-500 rounded-full mr-2"></div>
+                        <img
+                          src="assets/yve_splash_smile_1.svg"
+                          alt="Ask Yve"
+                          className="w-4 h-4 mr-2"
+                        />
+                        Ask Yve
+                      </Button>
                     </>
                   ) : (
                     <Button disabled className="flex-1 bg-gray-300 text-gray-500 cursor-not-allowed">
@@ -1153,6 +1159,18 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           isOpen={v0ChatModal.isOpen}
           onClose={() => setV0ChatModal({ isOpen: false, prototype: null })}
           prototype={v0ChatModal.prototype}
+          onNewDemo={(newDemoUrl) => {
+            const targetId = v0ChatModal.prototype?.id
+            if (!targetId) return
+            setPrototypes((prev) =>
+              prev.map((item) => (item.id === targetId ? { ...item, v0_url: newDemoUrl } : item)),
+            )
+            setV0ChatModal((prev) =>
+              prev.prototype && prev.prototype.id === targetId
+                ? { ...prev, prototype: { ...prev.prototype, v0_url: newDemoUrl } }
+                : prev,
+            )
+          }}
         />
       )}
     </div>

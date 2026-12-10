@@ -97,4 +97,11 @@ describe("POST /api/v0-chat", () => {
     const otherIp = await POST(chatRequest(body))
     expect(otherIp.status).toBe(400)
   })
+
+  it("requires revisionId for revertVersion", async () => {
+    const res = await POST(chatRequest({ action: "revertVersion", prototypeId: "proto-1" }))
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "revisionId is required" })
+  })
 })
