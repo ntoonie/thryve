@@ -13,6 +13,7 @@ import {
   HardDriveDownload,
   CheckCircle2,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -28,6 +29,7 @@ import {
   getCachedProfile,
   getOfflineReadinessSummary,
   isBrowserOnline,
+  resetAndReloadPwaApp,
   saveCachedProfile,
   warmAllOfflineCaches,
 } from "@/lib/offline-cache"
@@ -63,6 +65,7 @@ export function ProfileScreen() {
   const [modalNotice, setModalNotice] = useState("")
   const [offlineSummary, setOfflineSummary] = useState<OfflineReadinessSummary | null>(null)
   const [syncingOffline, setSyncingOffline] = useState(false)
+  const [resettingApp, setResettingApp] = useState(false)
 
   useEffect(() => {
     const refreshSummary = () => {
@@ -104,6 +107,16 @@ export function ProfileScreen() {
     } finally {
       setSyncingOffline(false)
     }
+  }
+
+  const handleResetPwaApp = async () => {
+    if (!isBrowserOnline()) {
+      toast.info("Connect to the internet first to pull the latest app update.")
+      return
+    }
+    setResettingApp(true)
+    toast.info("Clearing cached app shell and loading the latest version...")
+    await resetAndReloadPwaApp()
   }
 
   useEffect(() => {
@@ -602,21 +615,35 @@ export function ProfileScreen() {
               <p className="text-xs text-gray-500">Checking cached menus and offline bundles...</p>
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-gray-100">
               <span className="text-[11px] text-gray-500">
                 AI generation, uploads &amp; search require internet.
               </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleSyncOfflineCache}
-                disabled={syncingOffline}
-                className="h-7 px-2.5 text-xs shrink-0"
-              >
-                <RefreshCw className={`w-3 h-3 mr-1 ${syncingOffline ? "animate-spin" : ""}`} />
-                {syncingOffline ? "Syncing" : "Sync"}
-              </Button>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSyncOfflineCache}
+                  disabled={syncingOffline || resettingApp}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  <RefreshCw className={`w-3 h-3 mr-1 ${syncingOffline ? "animate-spin" : ""}`} />
+                  {syncingOffline ? "Syncing" : "Sync"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleResetPwaApp}
+                  disabled={resettingApp || syncingOffline}
+                  title="Clear cached app shell & reload latest update without recreating shortcut"
+                  className="h-7 px-2.5 text-xs border-red-200 text-[#7A1216] hover:bg-red-50"
+                >
+                  <RotateCcw className={`w-3 h-3 mr-1 ${resettingApp ? "animate-spin" : ""}`} />
+                  {resettingApp ? "Updating..." : "Reset App"}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>

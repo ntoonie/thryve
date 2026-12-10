@@ -207,6 +207,10 @@ export default function Home() {
         // Complete PKCE code exchange or surface verification errors if redirected back from email link
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href)
+          if (url.searchParams.has("app_refresh")) {
+            url.searchParams.delete("app_refresh")
+            window.history.replaceState({}, "", url.pathname + (url.search ? url.search : ""))
+          }
           const authCode = url.searchParams.get("code")
           const errorDesc =
             url.searchParams.get("error_description") ||

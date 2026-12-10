@@ -1254,6 +1254,11 @@ export function UtilitiesScreen() {
         <DashboardBrowserModal
           url={dashboardUrl}
           fileName={dashboardFileName}
+          fallbackHtml={
+            uploadedFiles.find(
+              (f) => f.dashboardUrl === dashboardUrl || `/api/utilities/dashboard/${f.id}` === dashboardUrl,
+            )?.generatedCode
+          }
           onClose={() => {
             setDashboardUrl(null)
             setDashboardFileName("")

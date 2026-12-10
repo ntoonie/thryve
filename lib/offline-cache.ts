@@ -1,8 +1,11 @@
 "use client"
 
+import { extractExternalCdnUrls } from "@/lib/html-preview"
+
 const CACHE_PREFIX = "thryve.offline."
 export const OFFLINE_CACHE_NAME = "thryve-offline-v1"
 export const SHELL_CACHE_NAME = "thryve-shell-v1"
+export const CDN_CACHE_NAME = "thryve-cdn-v1"
 export const OFFLINE_CACHE_EVENT = "thryve-offline-cache-updated"
 
 export const OFFLINE_KEYS = {
@@ -220,20 +223,94 @@ export async function prewarmOfflineUrls(urls: string[]): Promise<void> {
 
   try {
     const cache = await window.caches.open(OFFLINE_CACHE_NAME)
+    const cdnCache = await window.caches.open(CDN_CACHE_NAME)
+    const cdnUrlsToWarm = new Set<string>()
+
     await Promise.allSettled(
       unique.map(async (url) => {
+        let htmlText = ""
         const existing = await cache.match(url)
-        if (existing) return
-        const res = await fetch(url, { credentials: "same-origin" })
-        if (res.ok) {
-          await cache.put(url, res.clone())
+        if (existing) {
+          try {
+            htmlText = await existing.clone().text()
+          } catch {}
+        } else {
+          const res = await fetch(url, { credentials: "same-origin" })
+          if (res.ok) {
+            await cache.put(url, res.clone())
+            try {
+              htmlText = await res.clone().text()
+            } catch {}
+          }
+        }
+        if (htmlText) {
+          extractExternalCdnUrls(htmlText).forEach((cdnUrl) => cdnUrlsToWarm.add(cdnUrl))
         }
       }),
     )
+
+    if (cdnUrlsToWarm.size > 0) {
+      await Promise.allSettled(
+        Array.from(cdnUrlsToWarm).map(async (cdnUrl) => {
+          const hit = await cdnCache.match(cdnUrl)
+          if (hit) return
+          const res = await fetch(cdnUrl, { mode: "no-cors", credentials: "omit" })
+          if (res && (res.ok || res.type === "opaque")) {
+            await cdnCache.put(cdnUrl, res.clone())
+          }
+        }),
+      )
+    }
+
     notifyOfflineCacheUpdated()
   } catch (err) {
     console.warn("[OfflineCache] Pre-warm skipped:", err)
   }
+}
+
+/**
+ * Unregisters service workers, clears cached PWA app shells and data caches (while
+ * preserving sign-in session & onboarding flag), and hard-reloads the current window
+ * so installed iOS/desktop Home Screen shortcuts pull fresh updates cleanly.
+ */
+export async function resetAndReloadPwaApp(): Promise<void> {
+  if (typeof window === "undefined") return
+
+  const preservedAuth = getCachedAuthUser()
+
+  // 1. Clear localStorage app data caches (keep preservedAuth + onboarding viewed flag)
+  try {
+    const keysToDelete: string[] = []
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i)
+      if (k && k.startsWith(CACHE_PREFIX) && k !== OFFLINE_KEYS.AUTH_USER) {
+        keysToDelete.push(k)
+      }
+    }
+    keysToDelete.forEach((k) => window.localStorage.removeItem(k))
+    if (preservedAuth) saveCachedAuthUser(preservedAuth)
+  } catch {}
+
+  // 2. Delete all Cache Storage entries (shell, API offline cache, CDN cache)
+  if ("caches" in window) {
+    try {
+      const cacheKeys = await window.caches.keys()
+      await Promise.allSettled(cacheKeys.map((k) => window.caches.delete(k)))
+    } catch {}
+  }
+
+  // 3. Unregister active service workers so Safari/Chrome fetches a fresh sw.js + bundle
+  if ("serviceWorker" in navigator) {
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations()
+      await Promise.allSettled(registrations.map((reg) => reg.unregister()))
+    } catch {}
+  }
+
+  // 4. Bust HTTP disk cache inside the installed PWA shortcut window
+  const nextUrl = new URL(window.location.href)
+  nextUrl.searchParams.set("app_refresh", String(Date.now()))
+  window.location.replace(nextUrl.toString())
 }
 
 export interface OfflineReadinessSummary {

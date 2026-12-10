@@ -53,6 +53,7 @@ interface Prototype {
   status: "Generating" | "Ready" | "Failed" | "Archived"
   v0_url?: string
   v0_project_id?: string
+  prototype_code?: string
   prompt: string
   created_at: string
   error_message?: string
@@ -1213,7 +1214,15 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
       )}
 
       {webBrowserUrl && (
-        <WebBrowserModal url={webBrowserUrl} onClose={() => setWebBrowserUrl(null)} fileName="Prototype Preview" />
+        <WebBrowserModal
+          url={webBrowserUrl}
+          fallbackHtml={
+            prototypes.find((p) => p.v0_url === webBrowserUrl || `/api/prototypes/preview/${p.id}` === webBrowserUrl)
+              ?.prototype_code
+          }
+          onClose={() => setWebBrowserUrl(null)}
+          fileName="Prototype Preview"
+        />
       )}
 
       {v0ChatModal.isOpen && v0ChatModal.prototype && (

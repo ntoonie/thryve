@@ -1,5 +1,15 @@
 const SHELL_CACHE = "thryve-shell-v1"
 const API_CACHE = "thryve-offline-v1"
+const CDN_CACHE = "thryve-cdn-v1"
+
+const ALLOWED_CDN_HOSTS = new Set([
+  "cdn.tailwindcss.com",
+  "cdn.jsdelivr.net",
+  "unpkg.com",
+  "cdnjs.cloudflare.com",
+  "fonts.googleapis.com",
+  "fonts.gstatic.com",
+])
 
 const PRECACHE_URLS = [
   "/",
@@ -37,7 +47,7 @@ self.addEventListener("install", (event) => {
 })
 
 self.addEventListener("activate", (event) => {
-  const allowed = new Set([SHELL_CACHE, API_CACHE])
+  const allowed = new Set([SHELL_CACHE, API_CACHE, CDN_CACHE])
   event.waitUntil(
     caches
       .keys()
@@ -105,12 +115,52 @@ async function networkFirstWithCache(request, cacheName, fallbackUrl) {
   }
 }
 
+async function prepareCacheableResponse(response) {
+  if (!response) return response
+  // Safari iOS rejects service worker responses with redirected=true on subresources
+  if (response.type !== "opaque" && response.redirected) {
+    const body = await response.clone().arrayBuffer()
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
+  }
+  return response
+}
+
+async function handleCdnRequest(request) {
+  const cache = await caches.open(CDN_CACHE)
+  const cached = await cache.match(request)
+  if (cached) return cached
+
+  try {
+    const response = await fetch(request)
+    if (response && (response.ok || response.type === "opaque")) {
+      const cacheable = await prepareCacheableResponse(response)
+      cache.put(request, cacheable.clone()).catch(() => null)
+      return cacheable
+    }
+    return response
+  } catch {
+    return (await cache.match(request.url)) || Response.error()
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event
   if (request.method !== "GET") return
 
   const url = new URL(request.url)
-  if (url.origin !== self.location.origin) return
+
+  // Allowlisted external CDN libraries used by interactive dashboards & prototypes
+  if (url.origin !== self.location.origin) {
+    if (ALLOWED_CDN_HOSTS.has(url.hostname)) {
+      event.respondWith(handleCdnRequest(request))
+    }
+    return
+  }
+
   if (isDevHmrRequest(url.pathname)) return
 
   // 1. Read-only offline-capable API endpoints (built prototypes, dashboards, chat history, workspaces, news)

@@ -3,17 +3,21 @@
 import { X, RefreshCw, ExternalLink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useState, useEffect } from "react"
+import { sanitizePreviewHtml } from "@/lib/html-preview"
+import { isBrowserOnline } from "@/lib/offline-cache"
 
 interface WebBrowserModalProps {
   url: string
   onClose: () => void
   fileName: string
+  fallbackHtml?: string
 }
 
-export function WebBrowserModal({ url, onClose, fileName }: WebBrowserModalProps) {
+export function WebBrowserModal({ url, onClose, fileName, fallbackHtml }: WebBrowserModalProps) {
   const [isLoading, setIsLoading] = useState(true)
   const [key, setKey] = useState(0)
   const [isDesktop, setIsDesktop] = useState(false)
+  const [offlineSrcDoc, setOfflineSrcDoc] = useState<string | null>(null)
 
   useEffect(() => {
     const checkScreenSize = () => {
@@ -33,8 +37,40 @@ export function WebBrowserModal({ url, onClose, fileName }: WebBrowserModalProps
       ? url
       : `https://${url}`
 
+  useEffect(() => {
+    let cancelled = false
+    const resolveOfflineDocument = async () => {
+      if (isBrowserOnline()) {
+        setOfflineSrcDoc(null)
+        return
+      }
+      if (typeof window !== "undefined" && "caches" in window && absoluteUrl.startsWith("/")) {
+        try {
+          const cached = await window.caches.match(absoluteUrl)
+          if (cached && cached.ok) {
+            const text = await cached.text()
+            if (!cancelled && text && !text.startsWith("{")) {
+              setOfflineSrcDoc(sanitizePreviewHtml(text, { title: fileName, kind: "prototype" }))
+              setIsLoading(false)
+              return
+            }
+          }
+        } catch {}
+      }
+      if (fallbackHtml && !cancelled) {
+        setOfflineSrcDoc(sanitizePreviewHtml(fallbackHtml, { title: fileName, kind: "prototype" }))
+        setIsLoading(false)
+      }
+    }
+    resolveOfflineDocument()
+    return () => {
+      cancelled = true
+    }
+  }, [absoluteUrl, fallbackHtml, fileName, key])
+
   const handleRefresh = () => {
     setIsLoading(true)
+    setOfflineSrcDoc(null)
     setKey((prev) => prev + 1)
   }
 
@@ -44,16 +80,16 @@ export function WebBrowserModal({ url, onClose, fileName }: WebBrowserModalProps
 
   return (
     <div 
-      className="fixed inset-0 bg-white z-50 flex flex-col" 
+      className="fixed inset-0 bg-white z-50 flex flex-col pt-[env(safe-area-inset-top)]" 
       style={{ 
-        paddingBottom: isDesktop ? '0px' : '80px' 
+        paddingBottom: isDesktop ? '0px' : 'calc(76px + env(safe-area-inset-bottom) * 0.45)' 
       }}
     >
       {/* Header with controls */}
       <div className="flex items-center justify-between p-4 bg-white border-b border-gray-200 shadow-sm min-h-[60px]">
         <div className="flex-1 min-w-0 pr-4">
           <p className="text-sm font-medium text-gray-900 truncate">{fileName}</p>
-          <p className="text-xs text-gray-500 truncate">{absoluteUrl}</p>
+          <p className="text-xs text-gray-500 truncate">{offlineSrcDoc ? "Offline cached view" : absoluteUrl}</p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
           <Button variant="ghost" size="icon" onClick={handleRefresh} disabled={isLoading} title="Refresh dashboard">
@@ -87,7 +123,8 @@ export function WebBrowserModal({ url, onClose, fileName }: WebBrowserModalProps
       <div className="flex-1 bg-white relative">
         <iframe
           key={key}
-          src={absoluteUrl}
+          src={offlineSrcDoc ? undefined : absoluteUrl}
+          srcDoc={offlineSrcDoc || undefined}
           className="w-full h-full border-0"
           title={`Dashboard for ${fileName}`}
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
