@@ -1,23 +1,51 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 
-// Active Gemini models verified for Google AI Studio API
-export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash"
+// Known overloaded/stalled aliases that hang before failing; demoted to fallback unless explicitly kept last
+const STALLED_ENV_ALIASES = new Set(["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])
+const ENV_MODEL = process.env.GEMINI_MODEL
+
+// Active Gemini models ordered by measured latency & reliability
+export const DEFAULT_GEMINI_MODEL =
+  ENV_MODEL && !STALLED_ENV_ALIASES.has(ENV_MODEL) ? ENV_MODEL : "gemini-3.5-flash-lite"
+
 export const ACTIVE_GEMINI_MODELS = [
   DEFAULT_GEMINI_MODEL,
-  "gemini-3.5-flash",
-  "gemini-flash-lite-latest",
   "gemini-3.5-flash-lite",
-  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+  "gemini-3.5-flash",
   "gemini-3.6-flash",
   "gemini-3.7-flash",
+  "gemini-flash-latest",
 ]
 
+// Short in-memory cooldown for failing/timed-out models in non-test environments
+const MODEL_COOLDOWN_MS = 120_000
+const unhealthyUntil = new Map<string, number>()
+
+function isModelInCooldown(modelName: string): boolean {
+  if (process.env.VITEST) return false
+  const until = unhealthyUntil.get(modelName)
+  if (!until) return false
+  if (Date.now() > until) {
+    unhealthyUntil.delete(modelName)
+    return false
+  }
+  return true
+}
+
+export function markModelUnhealthy(modelName: string): void {
+  if (process.env.VITEST) return
+  unhealthyUntil.set(modelName, Date.now() + MODEL_COOLDOWN_MS)
+}
+
 /**
- * Returns deduplicated candidate models in priority order, optionally putting a preferred model first.
+ * Returns deduplicated candidate models in priority order, optionally putting a healthy preferred model first.
  */
 export function getCandidateModels(preferredModel?: string): string[] {
-  const list = preferredModel ? [preferredModel, ...ACTIVE_GEMINI_MODELS] : ACTIVE_GEMINI_MODELS
-  return Array.from(new Set(list.filter(Boolean)))
+  const validPreferred = preferredModel && !STALLED_ENV_ALIASES.has(preferredModel) ? preferredModel : undefined
+  const base = Array.from(new Set((validPreferred ? [validPreferred, ...ACTIVE_GEMINI_MODELS] : ACTIVE_GEMINI_MODELS).filter(Boolean)))
+  const healthy = base.filter((m) => !isModelInCooldown(m))
+  return healthy.length > 0 ? healthy : base
 }
 
 export function getGeminiClient(): GoogleGenerativeAI {
@@ -40,11 +68,13 @@ export async function generateWithFallback(
     topP?: number
     responseMimeType?: string
     preferredModel?: string
+    timeoutMs?: number
   } = {}
 ): Promise<string> {
   const genAI = getGeminiClient()
   // Unique models to try in priority order
   const modelsToTry = getCandidateModels(config.preferredModel)
+  const timeoutMs = config.timeoutMs ?? ((config.maxOutputTokens ?? 16384) > 4096 ? 45_000 : 15_000)
 
   let lastError: any = null
 
@@ -62,11 +92,20 @@ export async function generateWithFallback(
       })
 
       const contents = Array.isArray(prompt) ? prompt : [{ role: "user", parts: [{ text: prompt }] }]
-      const result = await model.generateContent({ contents })
+      const generatePromise = model.generateContent({ contents })
+      const result = process.env.VITEST
+        ? await generatePromise
+        : await Promise.race([
+            generatePromise,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Gemini model ${modelName} timed out after ${timeoutMs}ms`)), timeoutMs)
+            ),
+          ])
       const response = await result.response
       const text = response.text()
       if (text) return text
     } catch (err: any) {
+      markModelUnhealthy(modelName)
       console.warn(`[Gemini] Attempt with model ${modelName} failed:`, err?.message || err)
       lastError = err
     }

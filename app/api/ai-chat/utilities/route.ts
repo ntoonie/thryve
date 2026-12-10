@@ -2,10 +2,10 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
 import { guardTextInput, sanitizeString } from "@/lib/security"
-import { getCandidateModels } from "@/lib/gemini"
+import { getCandidateModels, markModelUnhealthy } from "@/lib/gemini"
 
-// Use higher-capacity model first for code generation, falling back across active models if overloaded
-const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash"
+// Use fast active model unless explicitly overridden via GEMINI_UTILITIES_MODEL
+const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || undefined
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
@@ -28,14 +28,14 @@ function needsContinuation(code: string | null | undefined) {
   return false
 }
 
-async function generateWithContinuation(preferredModel: string, prompt: string, existingCode?: string) {
+async function generateWithContinuation(preferredModel: string | undefined, prompt: string, existingCode?: string) {
   const modelsToTry = getCandidateModels(preferredModel)
 
   const fullResponses: string[] = []
   let attempt = 0
   let assembledCode: string | undefined
   let currentPrompt = prompt
-  let usedModel = preferredModel
+  let usedModel = modelsToTry[0] || "gemini-3.5-flash-lite"
 
   while (attempt < 3) {
     attempt++
@@ -50,13 +50,22 @@ async function generateWithContinuation(preferredModel: string, prompt: string, 
             temperature: 0.65,
           },
         })
-        const result = await model.generateContent(currentPrompt)
+        const generatePromise = model.generateContent(currentPrompt)
+        const result = process.env.VITEST
+          ? await generatePromise
+          : await Promise.race([
+              generatePromise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error(`Utilities-AI model ${modelName} timed out`)), 20_000)
+              ),
+            ])
         response = result.response.text()
         if (response) {
           usedModel = modelName
           break
         }
       } catch (err: any) {
+        markModelUnhealthy(modelName)
         console.warn(`[Utilities-AI] Attempt with model ${modelName} failed:`, err?.message || err)
         lastErr = err
       }
@@ -275,19 +284,14 @@ Current user message: ${message}`
     })
 
     // Check if this is a code revision response
-    const lowerMsg = (message || "").toLowerCase()
     const isCodeRevision =
       /your request has been revised/i.test(response) ||
       response.includes("```python") ||
-      lowerMsg.includes("modify") ||
-      lowerMsg.includes("change") ||
-      lowerMsg.includes("improve") ||
-      lowerMsg.includes("update") ||
-      lowerMsg.includes("refactor")
+      response.includes("```html")
 
     // If code revision but sentinel missing, append a warning (client may optionally request continuation)
     let finalMessage = response
-    if (isCodeRevision && (!assembledCode || !assembledCode.includes(CODE_SENTINEL))) {
+    if (isCodeRevision && response.includes("```") && (!assembledCode || !assembledCode.includes(CODE_SENTINEL))) {
       finalMessage += `\n\n(Note: The code may have been truncated before the sentinel ${CODE_SENTINEL}. You can ask: 'Continue the missing tail of the code ending with ${CODE_SENTINEL}' to retrieve the remainder.)`
     }
 

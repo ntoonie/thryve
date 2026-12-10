@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase"
-import { getCandidateModels } from "@/lib/gemini"
+import { getCandidateModels, markModelUnhealthy } from "@/lib/gemini"
 import { guardTextInput, sanitizeString } from "@/lib/security"
 import type { NextRequest } from "next/server"
 
@@ -15,6 +15,8 @@ async function fetchGeminiWithFallback(
   let lastError: unknown = null
 
   for (const activeModel of modelsToTry) {
+    const controller = !process.env.VITEST ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:${mode}?${query}`,
@@ -22,12 +24,17 @@ async function fetchGeminiWithFallback(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
+          ...(controller ? { signal: controller.signal } : {}),
         },
       )
+      if (timer) clearTimeout(timer)
       if (res.ok) return res
+      markModelUnhealthy(activeModel)
       lastResponse = res
       console.warn(`[Trends-AI] Model ${activeModel} (${mode}) returned ${res.status}, trying fallback...`)
     } catch (err) {
+      if (timer) clearTimeout(timer)
+      markModelUnhealthy(activeModel)
       lastError = err
       console.warn(`[Trends-AI] Model ${activeModel} (${mode}) failed:`, err)
     }
