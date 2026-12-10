@@ -70,6 +70,17 @@ interface PrototypesScreenProps {
   onNavbarToggle?: (visible: boolean) => void
 }
 
+function formatPrototypeDate(dateInput?: string | null): string {
+  if (!dateInput) return ""
+  const d = new Date(dateInput)
+  if (isNaN(d.getTime())) return String(dateInput).slice(0, 10)
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  })
+}
+
 export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   const [webBrowserUrl, setWebBrowserUrl] = useState<string | null>(null)
   const [firstName, setFirstName] = useState("Miggy")
@@ -735,7 +746,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           reason: p.trends?.title || "Custom generated prototype",
           category: p.category,
           priority: p.priority,
-          generatedAt: new Date(p.created_at).toLocaleDateString(),
+          generatedAt: formatPrototypeDate(p.created_at),
           url: p.v0_url || "#",
           tags: [p.category],
           status: p.status,
@@ -748,7 +759,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#FDFDFD] px-4 lg:pl-8 xl:pl-12 pt-10 pb-20 space-y-6">
+      <div className="min-h-screen bg-[#FDFDFD] px-4 lg:pl-8 xl:pl-12 pt-10 pb-28 lg:pb-10 space-y-6">
         <div className="h-28 rounded-2xl bg-gray-100 animate-pulse" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
@@ -834,7 +845,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         </div>
       </div>
 
-      <div className="px-4 lg:pl-8 xl:pl-12 pb-8 relative z-10">
+      <div className="px-4 lg:pl-8 xl:pl-12 pb-28 lg:pb-10 relative z-10">
         {/* Hero Welcome Card */}
         <div className="mb-6 relative">
           <div className="bg-white rounded-[26px] sm:rounded-[32px] p-5 sm:p-7 md:p-8 shadow-[0_20px_50px_rgba(0,0,0,0.12),0_4px_12px_rgba(0,0,0,0.05)] border border-slate-100/90 relative">
@@ -966,10 +977,10 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           {paginatedPrototypes.map((prototype) => (
             <Card key={prototype.id} className="shadow-sm hover:shadow-md transition-shadow duration-200">
               <CardHeader className="pb-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <CardTitle className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 mb-2">{prototype.title}</CardTitle>
-                    <div className="flex items-center gap-2 mb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CardTitle className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 mb-2 break-words">{prototype.title}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Badge variant="outline" className={getPriorityColor(prototype.priority)}>
                         {prototype.priority}
                       </Badge>
@@ -979,7 +990,9 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                     </div>
                   </div>
                   <div className="flex items-center gap-1 flex-shrink-0">
-                    <span className="text-xs text-gray-500 max-w-20 truncate">{prototype.created_at}</span>
+                    <span className="text-xs text-gray-500 whitespace-nowrap">
+                      {formatPrototypeDate(prototype.created_at)}
+                    </span>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -1044,7 +1057,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 pt-2 mt-auto">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 mt-auto">
                   {prototype.status === "Ready" && prototype.v0_url ? (
                     <>
                       <Button
@@ -1052,11 +1065,11 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                           console.log("View Prototype clicked for:", prototype.title, "URL:", prototype.v0_url)
                           setWebBrowserUrl(prototype.v0_url!)
                         }}
-                        className="flex-1 bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300"
+                        className="flex-1 min-w-0 h-9 px-2.5 text-xs sm:text-sm whitespace-nowrap bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300"
                       >
-                        <div className="w-2 h-2 bg-red-600 rounded-full mr-2"></div>
-                        <Lightbulb className="w-4 h-4 mr-2" />
-                        View Prototype
+                        <div className="w-2 h-2 bg-red-600 rounded-full mr-1.5 shrink-0"></div>
+                        <Lightbulb className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 shrink-0" />
+                        <span className="truncate">View Prototype</span>
                       </Button>
                       <Button
                         onClick={() =>
@@ -1069,22 +1082,22 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                           })
                         }
                         variant="outline"
-                        className="flex-1 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                        className="flex-1 min-w-0 h-9 px-2.5 text-xs sm:text-sm whitespace-nowrap border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
                       >
-                        <div className="w-2 h-2 bg-yellow-500 rounded-full mr-2"></div>
+                        <div className="w-2 h-2 bg-yellow-500 rounded-full mr-1.5 shrink-0"></div>
                         <img
                           src="assets/yve_splash_smile_1.svg"
                           alt="Ask Yve"
-                          className="w-4 h-4 mr-2"
+                          className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 shrink-0"
                         />
-                        Ask Yve
+                        <span>Ask Yve</span>
                       </Button>
                       <Button
                         onClick={() => setSharePrototype(prototype)}
                         variant="outline"
                         size="icon"
                         title="Share to Workspace"
-                        className="border-gray-200 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                        className="h-9 w-9 border-gray-200 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
                       >
                         <FolderPlus className="w-4 h-4" />
                       </Button>

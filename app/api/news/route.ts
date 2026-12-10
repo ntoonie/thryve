@@ -18,7 +18,8 @@ interface NewsItem {
 export async function GET() {
   try {
     const TAVILY_API_KEY = process.env.TAVILY_API_KEY
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY
+    const GEMINI_API_KEY =
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2
 
     if (!TAVILY_API_KEY || !GEMINI_API_KEY) {
       return NextResponse.json({

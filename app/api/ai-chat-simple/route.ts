@@ -11,8 +11,11 @@ export async function POST(request: Request) {
 
     const { message, context_type, context_info, conversation_history } = body
 
-    if (!process.env.GEMINI_API_KEY) {
-      console.error("[AI-Chat-Simple] GEMINI_API_KEY not found")
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2,
+    )
+    if (!hasGeminiKey) {
+      console.error("[AI-Chat-Simple] No GEMINI_API_KEY configured")
       return Response.json({ error: "AI service not configured" }, { status: 500 })
     }
 

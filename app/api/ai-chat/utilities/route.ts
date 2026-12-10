@@ -2,12 +2,17 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
 import { guardTextInput, sanitizeString } from "@/lib/security"
-import { getCandidateModels, markModelUnhealthy } from "@/lib/gemini"
+import {
+  getCandidateModels,
+  getGeminiClient,
+  getHealthyGeminiApiKeys,
+  isQuotaOrAuthError,
+  markKeyQuotaExceeded,
+  markModelUnhealthy,
+} from "@/lib/gemini"
 
 // Use fast active model unless explicitly overridden via GEMINI_UTILITIES_MODEL
 const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || undefined
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
 // Sentinel to verify full code reception
 const CODE_SENTINEL = "# END_OF_CODE" as const
@@ -30,6 +35,11 @@ function needsContinuation(code: string | null | undefined) {
 
 async function generateWithContinuation(preferredModel: string | undefined, prompt: string, existingCode?: string) {
   const modelsToTry = getCandidateModels(preferredModel)
+  const configuredKeys = getHealthyGeminiApiKeys()
+  const keysToTry = configuredKeys.length > 0 ? configuredKeys : process.env.VITEST ? ["test-key"] : []
+  if (keysToTry.length === 0) {
+    throw new Error("GEMINI_API_KEY is not configured")
+  }
 
   const fullResponses: string[] = []
   let attempt = 0
@@ -42,32 +52,42 @@ async function generateWithContinuation(preferredModel: string | undefined, prom
     let response = ""
     let lastErr: any = null
 
-    for (const modelName of modelsToTry) {
-      try {
-        const model = genAI.getGenerativeModel({
-          model: modelName,
-          generationConfig: {
-            temperature: 0.65,
-          },
-        })
-        const generatePromise = model.generateContent(currentPrompt)
-        const result = process.env.VITEST
-          ? await generatePromise
-          : await Promise.race([
-              generatePromise,
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error(`Utilities-AI model ${modelName} timed out`)), 20_000)
-              ),
-            ])
-        response = result.response.text()
-        if (response) {
-          usedModel = modelName
-          break
+    for (let keyIdx = 0; keyIdx < keysToTry.length && !response; keyIdx++) {
+      const apiKey = keysToTry[keyIdx]
+      const client = new GoogleGenerativeAI(apiKey)
+
+      for (const modelName of modelsToTry) {
+        try {
+          const model = client.getGenerativeModel({
+            model: modelName,
+            generationConfig: {
+              temperature: 0.65,
+            },
+          })
+          const generatePromise = model.generateContent(currentPrompt)
+          const result = process.env.VITEST
+            ? await generatePromise
+            : await Promise.race([
+                generatePromise,
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new Error(`Utilities-AI model ${modelName} timed out`)), 20_000)
+                ),
+              ])
+          response = result.response.text()
+          if (response) {
+            usedModel = modelName
+            break
+          }
+        } catch (err: any) {
+          lastErr = err
+          if (isQuotaOrAuthError(err)) {
+            markKeyQuotaExceeded(apiKey)
+            console.warn(`[Utilities-AI] Key #${keyIdx + 1} hit quota/auth on ${modelName}; rotating key...`)
+            break
+          }
+          markModelUnhealthy(modelName)
+          console.warn(`[Utilities-AI] Attempt with model ${modelName} failed:`, err?.message || err)
         }
-      } catch (err: any) {
-        markModelUnhealthy(modelName)
-        console.warn(`[Utilities-AI] Attempt with model ${modelName} failed:`, err?.message || err)
-        lastErr = err
       }
     }
 

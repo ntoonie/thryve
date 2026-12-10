@@ -18,9 +18,11 @@ export const ACTIVE_GEMINI_MODELS = [
   "gemini-flash-latest",
 ]
 
-// Short in-memory cooldown for failing/timed-out models in non-test environments
+// Short in-memory cooldown for failing/timed-out models and quota-limited keys
 const MODEL_COOLDOWN_MS = 120_000
+const KEY_QUOTA_COOLDOWN_MS = 300_000
 const unhealthyUntil = new Map<string, number>()
+const keyQuotaUntil = new Map<string, number>()
 
 function isModelInCooldown(modelName: string): boolean {
   if (process.env.VITEST) return false
@@ -38,6 +40,68 @@ export function markModelUnhealthy(modelName: string): void {
   unhealthyUntil.set(modelName, Date.now() + MODEL_COOLDOWN_MS)
 }
 
+export function isQuotaOrAuthError(err: unknown): boolean {
+  if (!err) return false
+  const anyErr = err as any
+  if (anyErr?.status === 429 || anyErr?.status === 401 || anyErr?.status === 403) return true
+  const msg = anyErr?.message ? String(anyErr.message) : String(err)
+  return /\b(?:429|401|403)\b|too many requests|quota|resource_exhausted|exceeded your current quota|api key not valid|api_key_invalid/i.test(
+    msg,
+  )
+}
+
+export function markKeyQuotaExceeded(apiKey: string): void {
+  if (!apiKey || process.env.VITEST) return
+  keyQuotaUntil.set(apiKey, Date.now() + KEY_QUOTA_COOLDOWN_MS)
+}
+
+function isKeyInCooldown(apiKey: string): boolean {
+  if (process.env.VITEST) return false
+  const until = keyQuotaUntil.get(apiKey)
+  if (!until) return false
+  if (Date.now() > until) {
+    keyQuotaUntil.delete(apiKey)
+    return false
+  }
+  return true
+}
+
+/**
+ * Collects configured Gemini API keys from GEMINI_API_KEYS (comma/whitespace-separated)
+ * and GEMINI_API_KEY / GEMINI_API_KEY_1..5 / GEMINI_BACKUP_API_KEY, ordered with healthy keys first.
+ */
+export function getGeminiApiKeys(): string[] {
+  const candidates: string[] = []
+  const multi = process.env.GEMINI_API_KEYS
+  if (multi) {
+    multi
+      .split(/[\s,;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean)
+      .forEach((k) => candidates.push(k))
+  }
+  const singleEnvNames = [
+    "GEMINI_API_KEY",
+    "GEMINI_API_KEY_1",
+    "GEMINI_API_KEY_2",
+    "GEMINI_API_KEY_3",
+    "GEMINI_API_KEY_4",
+    "GEMINI_API_KEY_5",
+    "GEMINI_BACKUP_API_KEY",
+  ]
+  for (const name of singleEnvNames) {
+    const val = process.env[name]?.trim()
+    if (val) candidates.push(val)
+  }
+  return Array.from(new Set(candidates))
+}
+
+export function getHealthyGeminiApiKeys(): string[] {
+  const all = getGeminiApiKeys()
+  const healthy = all.filter((k) => !isKeyInCooldown(k))
+  return healthy.length > 0 ? healthy : all
+}
+
 /**
  * Returns deduplicated candidate models in priority order, optionally putting a healthy preferred model first.
  */
@@ -48,8 +112,8 @@ export function getCandidateModels(preferredModel?: string): string[] {
   return healthy.length > 0 ? healthy : base
 }
 
-export function getGeminiClient(): GoogleGenerativeAI {
-  const apiKey = process.env.GEMINI_API_KEY
+export function getGeminiClient(explicitApiKey?: string): GoogleGenerativeAI {
+  const apiKey = explicitApiKey || getHealthyGeminiApiKeys()[0]
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY environment variable is missing. Please add it to your .env.local file.")
   }
@@ -57,7 +121,7 @@ export function getGeminiClient(): GoogleGenerativeAI {
 }
 
 /**
- * Call Gemini with automatic model fallback across active models
+ * Call Gemini with automatic API key rotation (on 429/quota) and model fallback across active models
  */
 export async function generateWithFallback(
   prompt: string | any[],
@@ -71,43 +135,58 @@ export async function generateWithFallback(
     timeoutMs?: number
   } = {}
 ): Promise<string> {
-  const genAI = getGeminiClient()
+  const keysToTry = getHealthyGeminiApiKeys()
+  if (keysToTry.length === 0) {
+    throw new Error("GEMINI_API_KEY environment variable is missing. Please add it to your .env.local file.")
+  }
   // Unique models to try in priority order
   const modelsToTry = getCandidateModels(config.preferredModel)
   const timeoutMs = config.timeoutMs ?? ((config.maxOutputTokens ?? 16384) > 4096 ? 25_000 : 15_000)
 
   let lastError: any = null
 
-  for (const modelName of modelsToTry) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: systemInstruction || undefined,
-        generationConfig: {
-          temperature: config.temperature ?? 0.7,
-          maxOutputTokens: config.maxOutputTokens ?? 16384,
-          topP: config.topP ?? 0.9,
-          responseMimeType: config.responseMimeType,
-        },
-      })
+  for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
+    const apiKey = keysToTry[keyIdx]
+    const genAI = getGeminiClient(apiKey)
 
-      const contents = Array.isArray(prompt) ? prompt : [{ role: "user", parts: [{ text: prompt }] }]
-      const generatePromise = model.generateContent({ contents })
-      const result = process.env.VITEST
-        ? await generatePromise
-        : await Promise.race([
-            generatePromise,
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Gemini model ${modelName} timed out after ${timeoutMs}ms`)), timeoutMs)
-            ),
-          ])
-      const response = await result.response
-      const text = response.text()
-      if (text) return text
-    } catch (err: any) {
-      markModelUnhealthy(modelName)
-      console.warn(`[Gemini] Attempt with model ${modelName} failed:`, err?.message || err)
-      lastError = err
+    for (const modelName of modelsToTry) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          systemInstruction: systemInstruction || undefined,
+          generationConfig: {
+            temperature: config.temperature ?? 0.7,
+            maxOutputTokens: config.maxOutputTokens ?? 16384,
+            topP: config.topP ?? 0.9,
+            responseMimeType: config.responseMimeType,
+          },
+        })
+
+        const contents = Array.isArray(prompt) ? prompt : [{ role: "user", parts: [{ text: prompt }] }]
+        const generatePromise = model.generateContent({ contents })
+        const result = process.env.VITEST
+          ? await generatePromise
+          : await Promise.race([
+              generatePromise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error(`Gemini model ${modelName} timed out after ${timeoutMs}ms`)), timeoutMs)
+              ),
+            ])
+        const response = await result.response
+        const text = response.text()
+        if (text) return text
+      } catch (err: any) {
+        lastError = err
+        if (isQuotaOrAuthError(err)) {
+          markKeyQuotaExceeded(apiKey)
+          if (keyIdx < keysToTry.length - 1) {
+            console.warn(`[Gemini] API key #${keyIdx + 1} hit quota/auth limit on ${modelName}; rotating key...`)
+            break
+          }
+        }
+        markModelUnhealthy(modelName)
+        console.warn(`[Gemini] Attempt with model ${modelName} (key #${keyIdx + 1}) failed:`, err?.message || err)
+      }
     }
   }
 
@@ -116,78 +195,85 @@ export async function generateWithFallback(
 
 /**
  * Google Search Grounding via Gemini REST API
- * Directly queries live Google Search with automatic fallback to ungrounded generation if quota/search limit is reached
+ * Automatically rotates API keys on quota limits and falls back to ungrounded generation if search grounding fails
  */
 export async function searchWithGoogleGrounding(
   prompt: string,
   systemInstruction?: string
 ): Promise<{ text: string; searchQueries?: string[]; sources?: { title: string; url: string }[] }> {
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) throw new Error("GEMINI_API_KEY is required for search grounding")
+  const keysToTry = getHealthyGeminiApiKeys()
+  if (keysToTry.length === 0) throw new Error("GEMINI_API_KEY is required for search grounding")
 
   const modelsToTry = getCandidateModels()
 
-  for (const model of modelsToTry) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
+  for (let keyIdx = 0; keyIdx < keysToTry.length; keyIdx++) {
+    const apiKey = keysToTry[keyIdx]
+    for (const model of modelsToTry) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
 
-      const payload: any = {
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: prompt }],
-          },
-        ],
-        tools: [
-          {
-            googleSearch: {}, // Native Google Search Grounding tool
-          },
-        ],
-      }
-
-      if (systemInstruction) {
-        payload.systemInstruction = {
-          parts: [{ text: systemInstruction }],
+        const payload: any = {
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: prompt }],
+            },
+          ],
+          tools: [
+            {
+              googleSearch: {}, // Native Google Search Grounding tool
+            },
+          ],
         }
-      }
 
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      })
-
-      if (!res.ok) {
-        const errorText = await res.text()
-        console.warn(`[Gemini Search Grounding] Model ${model} returned ${res.status}: ${errorText.substring(0, 150)}`)
-        continue
-      }
-
-      const data = await res.json()
-      const candidate = data.candidates?.[0]
-      const text = candidate?.content?.parts?.[0]?.text || ""
-
-      // Extract search grounding metadata
-      const groundingMetadata = candidate?.groundingMetadata || {}
-      const searchQueries = groundingMetadata.webSearchQueries || []
-      const sources: { title: string; url: string }[] = []
-
-      if (groundingMetadata.groundingChunks) {
-        for (const chunk of groundingMetadata.groundingChunks) {
-          if (chunk.web?.uri) {
-            sources.push({
-              title: chunk.web.title || "Source",
-              url: chunk.web.uri,
-            })
+        if (systemInstruction) {
+          payload.systemInstruction = {
+            parts: [{ text: systemInstruction }],
           }
         }
-      }
 
-      if (text) {
-        return { text, searchQueries, sources }
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+
+        if (!res.ok) {
+          const errorText = await res.text()
+          console.warn(`[Gemini Search Grounding] Model ${model} (key #${keyIdx + 1}) returned ${res.status}: ${errorText.substring(0, 150)}`)
+          if (res.status === 429 || res.status === 401 || res.status === 403) {
+            markKeyQuotaExceeded(apiKey)
+            break
+          }
+          continue
+        }
+
+        const data = await res.json()
+        const candidate = data.candidates?.[0]
+        const text = candidate?.content?.parts?.[0]?.text || ""
+
+        // Extract search grounding metadata
+        const groundingMetadata = candidate?.groundingMetadata || {}
+        const searchQueries = groundingMetadata.webSearchQueries || []
+        const sources: { title: string; url: string }[] = []
+
+        if (groundingMetadata.groundingChunks) {
+          for (const chunk of groundingMetadata.groundingChunks) {
+            if (chunk.web?.uri) {
+              sources.push({
+                title: chunk.web.title || "Source",
+                url: chunk.web.uri,
+              })
+            }
+          }
+        }
+
+        if (text) {
+          return { text, searchQueries, sources }
+        }
+      } catch (err: any) {
+        console.warn(`[Gemini Search Grounding] Error on ${model} (key #${keyIdx + 1}):`, err?.message || err)
       }
-    } catch (err: any) {
-      console.warn(`[Gemini Search Grounding] Error on ${model}:`, err?.message || err)
     }
   }
 

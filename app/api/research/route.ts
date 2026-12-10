@@ -65,7 +65,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}))
 
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY
+    const GEMINI_API_KEY =
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2
     const TAVILY_API_KEY = process.env.TAVILY_API_KEY
 
     if (!GEMINI_API_KEY) {

@@ -193,7 +193,7 @@ export function TeamsScreen() {
 
   if (selectedTeam) {
     return (
-      <div className="pb-20">
+      <div className="pb-28 lg:pb-10">
         <TeamDetails team={selectedTeam} onBack={handleBackFromTeamDetails} />
       </div>
     )
@@ -201,7 +201,7 @@ export function TeamsScreen() {
 
   return (
     <>
-      <div className="bg-white min-h-screen pb-20">
+      <div className="bg-white min-h-screen pb-28 lg:pb-10">
         <div className="px-2 py-5 bg-white">
           <div className="h-16 flex items-center justify-center mb-4">
             <img

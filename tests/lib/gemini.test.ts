@@ -4,21 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const state = vi.hoisted(() => ({
   /** Model names passed to getGenerativeModel, in call order. */
   requested: [] as string[],
-  /** Every generateContent call: which model got it and with what payload. */
-  calls: [] as Array<{ model: string; input: any }>,
+  /** Every generateContent call: which model & apiKey got it and with what payload. */
+  calls: [] as Array<{ model: string; apiKey: string; input: any }>,
   /** Per-model generateContent handlers; other models use `fallback`. */
   handlers: new Map<string, () => Promise<any>>(),
+  /** Optional per-key override handler. */
+  keyHandler: undefined as ((apiKey: string, model: string) => Promise<any>) | undefined,
   fallback: undefined as (() => Promise<any>) | undefined,
 }))
 
 vi.mock("@google/generative-ai", () => ({
   GoogleGenerativeAI: class {
-    constructor(_apiKey: string) {}
+    constructor(private apiKey: string) {}
     getGenerativeModel(config: { model: string }) {
       state.requested.push(config.model)
       return {
         generateContent: async (input: any) => {
-          state.calls.push({ model: config.model, input })
+          state.calls.push({ model: config.model, apiKey: this.apiKey, input })
+          if (state.keyHandler) return state.keyHandler(this.apiKey, config.model)
           const handler = state.handlers.get(config.model) ?? state.fallback
           if (!handler) throw new Error(`no handler for ${config.model}`)
           return handler()
@@ -33,6 +36,7 @@ import {
   generateInteractiveDashboardUI,
   generateInteractivePrototypeUI,
   generateWithFallback,
+  getGeminiApiKeys,
   getGeminiClient,
 } from "@/lib/gemini"
 
@@ -54,12 +58,16 @@ beforeEach(() => {
   state.requested.length = 0
   state.calls.length = 0
   state.handlers.clear()
+  state.keyHandler = undefined
   state.fallback = undefined
   process.env.GEMINI_API_KEY = "test-key"
 })
 
 afterEach(() => {
   delete process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY_2
+  delete process.env.GEMINI_API_KEY_3
+  delete process.env.GEMINI_API_KEYS
 })
 
 describe("getGeminiClient", () => {
@@ -192,5 +200,34 @@ describe("generateInteractiveDashboardUI", () => {
     await expect(
       generateInteractiveDashboardUI({ csvSample: "a,b\n1,2", fileName: "sales.csv" }),
     ).rejects.toThrow(/truncated or incomplete/)
+  })
+})
+
+describe("Gemini API key rotation", () => {
+  it("collects deduplicated keys from GEMINI_API_KEYS and numbered env vars", () => {
+    process.env.GEMINI_API_KEYS = "k1, k2, test-key"
+    process.env.GEMINI_API_KEY_2 = "k2"
+    process.env.GEMINI_API_KEY_3 = "k3"
+
+    expect(getGeminiApiKeys()).toEqual(["k1", "k2", "test-key", "k3"])
+  })
+
+  it("rotates immediately to the next API key on 429 Too Many Requests", async () => {
+    process.env.GEMINI_API_KEY = "key-1"
+    process.env.GEMINI_API_KEY_2 = "key-2"
+    process.env.GEMINI_API_KEY_3 = "key-3"
+
+    state.keyHandler = async (apiKey) => {
+      if (apiKey === "key-1") {
+        const err: any = new Error("[429 Too Many Requests] You exceeded your current quota")
+        err.status = 429
+        throw err
+      }
+      return { response: { text: () => "rotated ok" } }
+    }
+
+    await expect(generateWithFallback("hello")).resolves.toBe("rotated ok")
+    expect(state.calls.map((c) => c.apiKey)).toEqual(["key-1", "key-2"])
+    expect(state.calls[1].model).toBe(ACTIVE_GEMINI_MODELS[0])
   })
 })

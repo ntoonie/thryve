@@ -162,7 +162,7 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
         </div>
       </div>
 
-      <div className="px-4 pb-20">
+      <div className="px-4 pb-28 lg:pb-10">
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-2xl font-bold text-gray-900">All Prototypes</h1>
           <Button
@@ -191,10 +191,10 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
           {paginatedPrototypes.map((prototype) => (
             <Card key={prototype.id} className="shadow-sm hover:shadow-md transition-shadow duration-200 flex flex-col">
               <CardHeader className="pb-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <CardTitle className="text-lg font-semibold text-gray-900 mb-2">{prototype.title}</CardTitle>
-                    <div className="flex items-center gap-2 mb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CardTitle className="text-lg font-semibold text-gray-900 mb-2 break-words">{prototype.title}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Badge variant="outline" className={getPriorityColor(prototype.priority)}>
                         {prototype.priority}
                       </Badge>
@@ -203,7 +203,7 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
                       </Badge>
                     </div>
                   </div>
-                  <span className="text-xs text-gray-500 max-w-20 truncate flex-shrink-0">{prototype.generatedAt}</span>
+                  <span className="text-xs text-gray-500 whitespace-nowrap flex-shrink-0">{prototype.generatedAt}</span>
                 </div>
               </CardHeader>
 
@@ -269,21 +269,23 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-2 mt-auto">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 mt-auto">
                   <Button
                     onClick={() => (prototype.url && prototype.url !== "#" ? setWebBrowserUrl(prototype.url) : null)}
                     disabled={!prototype.url || prototype.url === "#" || prototype.status !== "Ready"}
-                    className="flex-1 bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300 disabled:bg-gray-300 disabled:text-gray-500"
+                    className="flex-1 min-w-0 h-9 px-2.5 text-xs sm:text-sm whitespace-nowrap bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300 disabled:bg-gray-300 disabled:text-gray-500"
                   >
                     <div
-                      className={`w-2 h-2 rounded-full mr-2 ${prototype.status === "Ready" ? "bg-green-600" : "bg-gray-400"}`}
+                      className={`w-2 h-2 rounded-full mr-1.5 shrink-0 ${prototype.status === "Ready" ? "bg-green-600" : "bg-gray-400"}`}
                     ></div>
-                    <Eye className="w-4 h-4 mr-2" />
-                    {prototype.status === "Ready"
-                      ? "View Prototype"
-                      : prototype.status === "Generating"
-                        ? "Generating..."
-                        : "Unavailable"}
+                    <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 shrink-0" />
+                    <span className="truncate">
+                      {prototype.status === "Ready"
+                        ? "View Prototype"
+                        : prototype.status === "Generating"
+                          ? "Generating..."
+                          : "Unavailable"}
+                    </span>
                   </Button>
                   <Button
                     variant="outline"
