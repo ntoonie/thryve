@@ -15,7 +15,16 @@ export async function POST(request: NextRequest) {
   try {
     console.log("[PROTOTYPES-API] Prototype Generation Request")
     const body = await request.json()
-    let { prompt, title, description, category = "Fintech", priority = "Medium", trendId, userId } = body
+    let {
+      prompt,
+      title,
+      description,
+      category = "Fintech",
+      priority = "Medium",
+      trendId,
+      userId,
+      prototypeId: requestedPrototypeId,
+    } = body
 
     if (!prompt) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 })
@@ -73,22 +82,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Check for existing prototype with same title/user
-    let existingQuery = supabaseAdmin
-      .from("prototypes")
-      .select("id, status")
-      .eq("title", title || "Generated Prototype")
+    // Check for existing prototype by explicit ID (retry) or same title/user
+    let existingPrototype: { id: string; status: string } | null = null
 
-    if (userId) {
-      existingQuery = existingQuery.eq("user_id", userId)
-    } else {
-      existingQuery = existingQuery.is("user_id", null)
+    if (typeof requestedPrototypeId === "string" && requestedPrototypeId.trim()) {
+      const { data } = await supabaseAdmin
+        .from("prototypes")
+        .select("id, status")
+        .eq("id", requestedPrototypeId.trim())
+        .maybeSingle()
+      existingPrototype = data
     }
 
-    const { data: existingPrototype } = await existingQuery
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle()
+    if (!existingPrototype) {
+      let existingQuery = supabaseAdmin
+        .from("prototypes")
+        .select("id, status")
+        .eq("title", title || "Generated Prototype")
+
+      if (userId) {
+        existingQuery = existingQuery.eq("user_id", userId)
+      } else {
+        existingQuery = existingQuery.is("user_id", null)
+      }
+
+      const { data } = await existingQuery
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      existingPrototype = data
+    }
 
     let prototypeId: string
     let isUpdate = false
@@ -129,8 +152,8 @@ export async function POST(request: NextRequest) {
       prototypeId = prototype.id
     }
 
-    // Fire generation in the background
-    generatePrototypeAsync({
+    // Complete generation before returning so serverless runtimes (e.g. Vercel) do not terminate prematurely
+    await generatePrototypeAsync({
       prototypeId,
       prompt: cleanPrompt,
       title: title || "Generated Prototype",

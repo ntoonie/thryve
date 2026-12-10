@@ -653,6 +653,9 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
     }
     try {
       setRetryingId(prototype.id)
+      setPrototypes((prev) =>
+        prev.map((p) => (p.id === prototype.id ? { ...p, status: "Generating", error_message: undefined } : p)),
+      )
       const supabase = createClient()
       const {
         data: { session },
@@ -664,6 +667,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         method: "POST",
         headers,
         body: JSON.stringify({
+          prototypeId: prototype.id,
           prompt: prototype.prompt || prototype.description || prototype.title,
           title: prototype.title,
           description: prototype.description,
@@ -672,10 +676,11 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         }),
       })
       if (!res.ok) throw new Error("Failed to retry generation")
-      toast.success(`Retrying "${prototype.title}"...`)
-      fetchPrototypes(true)
+      await fetchPrototypes(true)
+      toast.success(`"${prototype.title}" regenerated!`)
     } catch (err: any) {
       toast.error(err?.message || "Failed to retry prototype generation")
+      await fetchPrototypes(true)
     } finally {
       setRetryingId(null)
     }
