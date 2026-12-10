@@ -2,12 +2,15 @@
 
 import type React from "react"
 import { useState, useRef, useEffect, useMemo } from "react"
-import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown, History, Trash2, Copy, Check } from "lucide-react"
+import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown, History, Trash2, Copy, Check, FolderPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { ShareToWorkspaceModal } from "@/components/share-to-workspace-modal"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
 import { readSpreadsheetFileAsCsv } from "@/lib/spreadsheet"
 import { supabase } from "@/lib/supabase"
@@ -74,6 +77,8 @@ export function UtilitiesScreen() {
   const [deployingVersions, setDeployingVersions] = useState<Set<string>>(new Set())
   const [viewingVersionCode, setViewingVersionCode] = useState<{ versionNumber: number; code: string } | null>(null)
   const [copiedVersionCode, setCopiedVersionCode] = useState(false)
+  const [confirmDeleteFile, setConfirmDeleteFile] = useState<UploadedFile | null>(null)
+  const [shareDashboardFile, setShareDashboardFile] = useState<UploadedFile | null>(null)
 
   const [isUploading, setIsUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -553,14 +558,19 @@ export function UtilitiesScreen() {
   }
 
   const handleDeleteUtility = async (file: UploadedFile) => {
-    if (!window.confirm(`Delete "${file.name}" and its dashboard?`)) return
     try {
       const res = await fetch(`/api/utilities?id=${encodeURIComponent(file.id)}`, { method: "DELETE" })
       if (res.ok) {
         setUploadedFiles((prev) => prev.filter((f) => f.id !== file.id))
+        toast.success(`Deleted "${file.name}"`)
+      } else {
+        throw new Error("Failed to delete dataset")
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error deleting utility:", error)
+      toast.error(error?.message || "Failed to delete dataset")
+    } finally {
+      setConfirmDeleteFile(null)
     }
   }
 
@@ -601,13 +611,14 @@ export function UtilitiesScreen() {
           setDashboardUrl(normalizeDashboardUrl(result.dashboardUrl))
           setDashboardFileName(utility.name)
         }
+        toast.success("Dashboard version deployed")
       } else {
         console.error("Error deploying version:", result.error)
-        alert("Failed to deploy version: " + (result.error || "Unknown error"))
+        toast.error("Failed to deploy version: " + (result.error || "Unknown error"))
       }
     } catch (error) {
       console.error("Error deploying version:", error)
-      alert("Failed to deploy version. Please try again.")
+      toast.error("Failed to deploy version. Please try again.")
     } finally {
       setDeployingVersions((prev) => {
         const newSet = new Set(prev)
@@ -667,10 +678,16 @@ export function UtilitiesScreen() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="text-center">
-          <RefreshCw className="w-8 h-8 text-[#E0000A] animate-spin mx-auto mb-4" />
-          <p className="text-gray-600">Loading utilities...</p>
+      <div className="min-h-screen bg-white px-4 lg:pl-8 xl:pl-12 pt-10 pb-20 space-y-6">
+        <div className="h-44 rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="rounded-lg border border-gray-200 p-4 space-y-3">
+              <div className="h-5 w-1/2 bg-gray-100 rounded animate-pulse" />
+              <div className="h-16 w-full bg-gray-100 rounded animate-pulse" />
+              <div className="h-9 w-full bg-gray-100 rounded animate-pulse" />
+            </div>
+          ))}
         </div>
       </div>
     )
@@ -766,7 +783,7 @@ export function UtilitiesScreen() {
           </div>
         </div>
 
-        <div className="max-w-md mx-auto">
+        <div className="w-full">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg lg:text-2xl xl:text-3xl font-semibold text-gray-900">Recent Files</h2>
             <div className="flex items-center gap-2">
@@ -831,7 +848,7 @@ export function UtilitiesScreen() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => handleDeleteUtility(file)}
+                            onClick={() => setConfirmDeleteFile(file)}
                             title="Delete dataset"
                             className="h-7 w-7 text-gray-400 hover:text-red-600 hover:bg-red-50"
                           >
@@ -904,6 +921,17 @@ export function UtilitiesScreen() {
                             />
                             Ask Yve
                           </Button>
+                          {file.dashboardUrl && (
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              onClick={() => setShareDashboardFile(file)}
+                              title="Share to Workspace"
+                              className="border-gray-300 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                            >
+                              <FolderPlus className="w-4 h-4" />
+                            </Button>
+                          )}
                         </div>
                       </>
                     )}
@@ -1189,6 +1217,38 @@ export function UtilitiesScreen() {
             setDashboardUrl(null)
             setDashboardFileName("")
           }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!confirmDeleteFile}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteFile(null)
+        }}
+        title="Delete dataset?"
+        description={
+          confirmDeleteFile
+            ? `This will permanently delete "${confirmDeleteFile.name}" and its generated dashboard.`
+            : ""
+        }
+        onConfirm={() => {
+          if (confirmDeleteFile) handleDeleteUtility(confirmDeleteFile)
+        }}
+        confirmLabel="Delete"
+        destructive
+      />
+
+      {shareDashboardFile && (
+        <ShareToWorkspaceModal
+          open={!!shareDashboardFile}
+          onOpenChange={(open) => {
+            if (!open) setShareDashboardFile(null)
+          }}
+          title={`${shareDashboardFile.name} Dashboard`}
+          issue={`Interactive analytics dashboard generated from ${shareDashboardFile.name}`}
+          reason={`${shareDashboardFile.charts} AI charts (${shareDashboardFile.size})`}
+          category="Analytics"
+          priority="Medium"
+          url={normalizeDashboardUrl(shareDashboardFile.dashboardUrl || `/api/utilities/dashboard/${shareDashboardFile.id}`)}
         />
       )}
     </div>

@@ -30,7 +30,7 @@ vi.mock("@supabase/supabase-js", () => ({
   }),
 }))
 
-import { DELETE, GET, POST } from "@/app/api/ai-chat/history/route"
+import { DELETE, GET, PATCH, POST } from "@/app/api/ai-chat/history/route"
 
 beforeEach(() => {
   storageState.files.clear()
@@ -114,5 +114,27 @@ describe("/api/ai-chat/history", () => {
       }),
     )
     expect(res.status).toBe(400)
+  })
+
+  it("renames an existing conversation via PATCH", async () => {
+    await POST(
+      new NextRequest("http://localhost/api/ai-chat/history", {
+        method: "POST",
+        body: JSON.stringify({
+          conversationId: "conv-r",
+          message: { id: "m1", content: "Original message", message_type: "user" },
+        }),
+      }),
+    )
+
+    const patchRes = await PATCH(
+      new NextRequest("http://localhost/api/ai-chat/history", {
+        method: "PATCH",
+        body: JSON.stringify({ conversationId: "conv-r", title: "Fintech Strategy" }),
+      }),
+    )
+    expect(patchRes.status).toBe(200)
+    const json = await patchRes.json()
+    expect(json.conversations[0].title).toBe("Fintech Strategy")
   })
 })

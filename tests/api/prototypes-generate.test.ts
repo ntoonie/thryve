@@ -12,7 +12,7 @@ vi.mock("@/lib/gemini", () => ({
 
 import { supabaseMock } from "../helpers/supabase-mock"
 import { generateInteractivePrototypeUI } from "@/lib/gemini"
-import { GET, POST } from "@/app/api/prototypes/generate/route"
+import { DELETE, GET, POST } from "@/app/api/prototypes/generate/route"
 
 const geminiMock = vi.mocked(generateInteractivePrototypeUI)
 
@@ -213,5 +213,20 @@ describe("GET /api/prototypes/generate", () => {
 
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: "boom" })
+  })
+})
+
+describe("DELETE /api/prototypes/generate", () => {
+  beforeEach(() => supabaseMock.reset())
+
+  it("deletes a prototype by id", async () => {
+    supabaseMock.onTable("prototypes", () => ({ data: null, error: null }))
+
+    const res = await DELETE(new NextRequest("http://localhost/api/prototypes/generate?id=proto-9", { method: "DELETE" }))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true })
+    const deleteQ = supabaseMock.findQuery((q) => q.table === "prototypes" && q.action === "delete")
+    expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["id", "proto-9"] })
   })
 })

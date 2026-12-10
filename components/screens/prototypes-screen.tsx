@@ -18,7 +18,13 @@ import {
   CheckCircle,
   FileText,
   TrendingUp,
+  Trash2,
+  RefreshCw,
+  FolderPlus,
 } from "lucide-react"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { ShareToWorkspaceModal } from "@/components/share-to-workspace-modal"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -77,6 +83,9 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
     isOpen: false,
     prototype: null,
   })
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [sharePrototype, setSharePrototype] = useState<Prototype | null>(null)
   const [isNavbarVisible, setIsNavbarVisible] = useState(true)
   const itemsPerPage = 3
 
@@ -483,7 +492,7 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
 
   const handleGeneratePrototype = async () => {
     if (!targetMarket.trim() || !description.trim()) {
-      alert("Please fill in both target market and description")
+      toast.error("Please fill in both target market and description.")
       return
     }
 
@@ -540,7 +549,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         setDescription("")
         setShowPrototypeGenerator(false)
         fetchPrototypes()
-        alert("Prototype generation started! It will appear on your screen in a moment.")
+        toast.success("Prototype generation started! It will update automatically once ready.")
       } else {
         const errorData = await response.text()
         console.error("[PROTOTYPES-SCREEN] API request failed:", errorData)
@@ -548,9 +557,53 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
       }
     } catch (error) {
       console.error("[PROTOTYPES-SCREEN] Custom prototype generation failed:", error)
-      alert("Failed to start prototype generation. Please try again.")
+      toast.error("Failed to start prototype generation. Please try again.")
     } finally {
       setGenerating(false)
+    }
+  }
+
+  const handleDeletePrototype = async (id: string) => {
+    try {
+      const res = await fetch(`/api/prototypes/generate?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+      if (!res.ok) throw new Error("Failed to delete prototype")
+      setPrototypes((prev) => prev.filter((p) => p.id !== id))
+      toast.success("Prototype removed")
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete prototype")
+    } finally {
+      setConfirmDeleteId(null)
+    }
+  }
+
+  const handleRetryPrototype = async (prototype: Prototype) => {
+    try {
+      setRetryingId(prototype.id)
+      const supabase = createClient()
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+      const headers: Record<string, string> = { "Content-Type": "application/json" }
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`
+
+      const res = await fetch("/api/prototypes/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: prototype.prompt || prototype.description || prototype.title,
+          title: prototype.title,
+          description: prototype.description,
+          category: prototype.category || "Custom",
+          priority: prototype.priority || "Medium",
+        }),
+      })
+      if (!res.ok) throw new Error("Failed to retry generation")
+      toast.success(`Retrying "${prototype.title}"...`)
+      fetchPrototypes(true)
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to retry prototype generation")
+    } finally {
+      setRetryingId(null)
     }
   }
 
@@ -632,10 +685,16 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="w-8 h-8 animate-spin mx-auto mb-4 text-red-600" />
-          <p className="text-gray-600">Loading prototypes...</p>
+      <div className="min-h-screen bg-[#FDFDFD] px-4 lg:pl-8 xl:pl-12 pt-10 pb-20 space-y-6">
+        <div className="h-28 rounded-2xl bg-gray-100 animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
+              <div className="h-5 w-2/3 bg-gray-100 rounded animate-pulse" />
+              <div className="h-36 w-full bg-gray-100 rounded-lg animate-pulse" />
+              <div className="h-9 w-full bg-gray-100 rounded-lg animate-pulse" />
+            </div>
+          ))}
         </div>
       </div>
     )
@@ -856,7 +915,18 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                       </Badge>
                     </div>
                   </div>
-                  <span className="text-xs text-gray-500 max-w-20 truncate flex-shrink-0">{prototype.created_at}</span>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <span className="text-xs text-gray-500 max-w-20 truncate">{prototype.created_at}</span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => setConfirmDeleteId(prototype.id)}
+                      title="Delete prototype"
+                      className="h-7 w-7 text-gray-400 hover:text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
                 </div>
               </CardHeader>
 
@@ -944,7 +1014,26 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                         />
                         Ask Yve
                       </Button>
+                      <Button
+                        onClick={() => setSharePrototype(prototype)}
+                        variant="outline"
+                        size="icon"
+                        title="Share to Workspace"
+                        className="border-gray-200 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                      >
+                        <FolderPlus className="w-4 h-4" />
+                      </Button>
                     </>
+                  ) : prototype.status === "Failed" ? (
+                    <Button
+                      onClick={() => handleRetryPrototype(prototype)}
+                      disabled={retryingId === prototype.id}
+                      variant="outline"
+                      className="flex-1 border-red-200 text-red-600 hover:bg-red-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 mr-2 ${retryingId === prototype.id ? "animate-spin" : ""}`} />
+                      {retryingId === prototype.id ? "Retrying..." : "Retry Generation"}
+                    </Button>
                   ) : (
                     <Button disabled className="flex-1 bg-gray-300 text-gray-500 cursor-not-allowed">
                       <div className="w-2 h-2 bg-gray-400 rounded-full mr-2"></div>
@@ -1080,6 +1169,34 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                 : prev,
             )
           }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!confirmDeleteId}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteId(null)
+        }}
+        title="Delete prototype?"
+        description="This permanently removes the prototype and its preview."
+        onConfirm={() => {
+          if (confirmDeleteId) handleDeletePrototype(confirmDeleteId)
+        }}
+        confirmLabel="Delete"
+        destructive
+      />
+
+      {sharePrototype && (
+        <ShareToWorkspaceModal
+          open={!!sharePrototype}
+          onOpenChange={(open) => {
+            if (!open) setSharePrototype(null)
+          }}
+          title={sharePrototype.title}
+          issue={sharePrototype.description}
+          reason={sharePrototype.trends?.title || "Interactive Prototype"}
+          category={sharePrototype.category}
+          priority={sharePrototype.priority}
+          url={sharePrototype.v0_url || `/api/prototypes/preview/${sharePrototype.id}`}
         />
       )}
     </div>

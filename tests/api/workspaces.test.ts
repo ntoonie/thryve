@@ -113,4 +113,22 @@ describe("/api/workspaces", () => {
     expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["team_id", "t1"] })
     expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["user_id", "user-1"] })
   })
+
+  it("renames a workspace, removes a member, and deletes a workspace", async () => {
+    supabaseMock.onTable("teams", () => ({ data: { id: "t1", name: "Renamed" }, error: null }))
+    supabaseMock.onTable("team_members", () => ({ data: null, error: null }))
+    supabaseMock.onTable("team_projects", () => ({ data: null, error: null }))
+    supabaseMock.onTable("team_announcements", () => ({ data: null, error: null }))
+    supabaseMock.onTable("team_chat_messages", () => ({ data: null, error: null }))
+
+    const renameRes = await POST(postReq({ action: "renameTeam", teamId: "t1", name: "Renamed" }))
+    expect(renameRes.status).toBe(200)
+    expect((await renameRes.json()).team.name).toBe("Renamed")
+
+    const rmRes = await POST(postReq({ action: "removeMember", teamId: "t1", memberId: "m1" }))
+    expect(rmRes.status).toBe(200)
+
+    const delRes = await POST(postReq({ action: "deleteTeam", teamId: "t1" }))
+    expect(delRes.status).toBe(200)
+  })
 })

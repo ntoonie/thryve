@@ -112,37 +112,6 @@ export function TeamsScreen() {
 
   const hasTeams = teams.length > 0
 
-  // Prevent scrolling when no teams - more aggressive approach
-  useEffect(() => {
-    if (!hasTeams) {
-      // Prevent scrolling on multiple levels
-      document.body.style.overflow = "hidden"
-      document.body.style.height = "100vh"
-      document.documentElement.style.overflow = "hidden"
-      document.documentElement.style.height = "100vh"
-
-      // Also prevent touch scrolling on mobile
-      const preventScroll = (e: TouchEvent) => {
-        e.preventDefault()
-      }
-
-      document.addEventListener("touchmove", preventScroll, { passive: false })
-
-      return () => {
-        document.body.style.overflow = ""
-        document.body.style.height = ""
-        document.documentElement.style.overflow = ""
-        document.documentElement.style.height = ""
-        document.removeEventListener("touchmove", preventScroll)
-      }
-    } else {
-      document.body.style.overflow = ""
-      document.body.style.height = ""
-      document.documentElement.style.overflow = ""
-      document.documentElement.style.height = ""
-    }
-  }, [hasTeams])
-
   const handleCreateTeam = () => {
     setShowCreateTeamSheet(true)
     setShowDotsMenu(false)
@@ -218,7 +187,7 @@ export function TeamsScreen() {
 
   return (
     <>
-      <div className={`bg-white ${!hasTeams ? "h-screen overflow-hidden" : "min-h-screen pb-20"}`}>
+      <div className="bg-white min-h-screen pb-20">
         <div className="px-2 py-5 bg-white">
           <div className="h-16 flex items-center justify-center mb-4">
             <img
@@ -229,7 +198,7 @@ export function TeamsScreen() {
           </div>
         </div>
 
-  <div className={`px-4 lg:pl-8 xl:pl-12 space-y-6 ${hasTeams ? "overflow-y-auto" : ""}`}>
+        <div className="px-4 lg:pl-8 xl:pl-12 space-y-6">
           {hasTeams && (
             <div className="text-left mb-6">
               <h1 className="text-2xl lg:text-3xl xl:text-4xl font-bold text-red-600 mb-2">Workspace Collaboration</h1>
@@ -238,8 +207,10 @@ export function TeamsScreen() {
           )}
 
           {loading && !hasTeams && (
-            <div className="flex justify-center items-center min-h-[60vh]">
-              <div className="text-gray-500">Loading workspaces...</div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6 py-4">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-44 rounded-2xl bg-gray-100 animate-pulse" />
+              ))}
             </div>
           )}
 

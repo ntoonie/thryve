@@ -247,3 +247,23 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 })
   }
 }
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const { searchParams } = new URL(request.url)
+    const id = searchParams.get("id")
+    if (!id) {
+      return NextResponse.json({ error: "Prototype id is required" }, { status: 400 })
+    }
+
+    const { error } = await supabaseAdmin.from("prototypes").delete().eq("id", id)
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+
+    return NextResponse.json({ success: true })
+  } catch (error: any) {
+    console.error("[PROTOTYPES-API] DELETE error:", error)
+    return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 })
+  }
+}

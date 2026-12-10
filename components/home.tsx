@@ -144,25 +144,33 @@ export default function Home() {
   })
 
   useEffect(() => {
-    const handleSwitchToAIChat = () => {
-      setActiveTab("ai-chat")
-
-      // Smooth scroll to chat area after tab switch
+    const scrollToContainer = () => {
       setTimeout(() => {
-        const chatContainer = document.querySelector("[data-chat-container]")
-        if (chatContainer) {
-          chatContainer.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-          })
+        const container = document.querySelector("[data-chat-container]")
+        if (container) {
+          container.scrollIntoView({ behavior: "smooth", block: "start" })
         }
       }, 100)
     }
 
+    const handleSwitchToAIChat = () => {
+      setActiveTab("ai-chat")
+      scrollToContainer()
+    }
+    const handleSwitchToPrototypes = () => setActiveTab("prototypes")
+    const handleSwitchToUtilities = () => setActiveTab("utilities")
+    const handleSwitchToTrends = () => setActiveTab("trends")
+
     window.addEventListener("switch-to-ai-chat", handleSwitchToAIChat)
+    window.addEventListener("switch-to-prototypes", handleSwitchToPrototypes)
+    window.addEventListener("switch-to-utilities", handleSwitchToUtilities)
+    window.addEventListener("switch-to-trends", handleSwitchToTrends)
 
     return () => {
       window.removeEventListener("switch-to-ai-chat", handleSwitchToAIChat)
+      window.removeEventListener("switch-to-prototypes", handleSwitchToPrototypes)
+      window.removeEventListener("switch-to-utilities", handleSwitchToUtilities)
+      window.removeEventListener("switch-to-trends", handleSwitchToTrends)
     }
   }, [])
 
@@ -276,68 +284,82 @@ export default function Home() {
     if (authState !== "authenticated") return
 
     const initializeTrends = async () => {
-      try {
-        console.log("[App] User authenticated, loading trends...")
-
-        const {
-          data: { user },
-        } = await supabase.auth.getUser()
-        if (!user) return
-
-        // Load all existing trends first
-        const { data: allTrends, error } = await supabase
-          .from("trends")
-          .select("*")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false })
-
-        if (error) throw error
-
-        const trends = (allTrends || []).map((item) => ({
-          id: item.id,
-          title: item.title,
-          summary: item.summary,
-          interpretation: item.interpretation,
-          category: item.category,
-          impact: item.impact,
-          detailedResearch: item.detailed_research,
-          prototypePrompt: item.prototype_prompt,
-          sources: item.sources,
-          isHeart: item.is_heart,
-          createdAt: new Date(item.created_at).getTime(),
-        }))
-
-        setGlobalTrends(trends)
-        setDebugInfo((prev) => ({
-          ...prev,
-          trendsCount: trends.length,
-          timestamp: new Date().toISOString(),
-        }))
-        console.log("[App] Loaded", trends.length, "existing trends")
-
-        const currentWeekAutomaticTrends = await checkCurrentWeekTrends()
-        console.log("[App] Current week automatic trends:", currentWeekAutomaticTrends.length)
-
-        if (trends.length === 0) {
-          console.log("[App] No existing trends found, bootstrapping initial trends...")
-          await bootstrapNewTrends([])
-        } else if (shouldRefreshTrends(currentWeekAutomaticTrends, HOME_MIN_WEEKLY_TRENDS)) {
-          console.log(
-            "[App] Only",
-            currentWeekAutomaticTrends.length,
-            "automatic trends this week (need 3), bootstrapping new trends...",
-          )
-          await bootstrapNewTrends(trends.map((t) => t.title))
-        } else {
-          console.log(
-            "[App] Found",
-            currentWeekAutomaticTrends.length,
-            "automatic trends this week, no bootstrap needed",
-          )
-        }
-      } catch (error) {
-        console.error("[App] Error initializing trends:", error)
+      const win = typeof window !== "undefined" ? (window as any) : null
+      if (win?.__thryveBootstrapPromise) {
+        return win.__thryveBootstrapPromise
       }
+
+      const run = async () => {
+        try {
+          console.log("[App] User authenticated, loading trends...")
+
+          const {
+            data: { user },
+          } = await supabase.auth.getUser()
+          if (!user) return
+
+          // Load all existing trends first
+          const { data: allTrends, error } = await supabase
+            .from("trends")
+            .select("*")
+            .eq("user_id", user.id)
+            .order("created_at", { ascending: false })
+
+          if (error) throw error
+
+          const trends = (allTrends || []).map((item) => ({
+            id: item.id,
+            title: item.title,
+            summary: item.summary,
+            interpretation: item.interpretation,
+            category: item.category,
+            impact: item.impact,
+            detailedResearch: item.detailed_research,
+            prototypePrompt: item.prototype_prompt,
+            sources: item.sources,
+            isHeart: item.is_heart,
+            createdAt: new Date(item.created_at).getTime(),
+          }))
+
+          setGlobalTrends(trends)
+          setDebugInfo((prev) => ({
+            ...prev,
+            trendsCount: trends.length,
+            timestamp: new Date().toISOString(),
+          }))
+          console.log("[App] Loaded", trends.length, "existing trends")
+
+          const currentWeekAutomaticTrends = await checkCurrentWeekTrends()
+          console.log("[App] Current week automatic trends:", currentWeekAutomaticTrends.length)
+
+          if (trends.length === 0) {
+            console.log("[App] No existing trends found, bootstrapping initial trends...")
+            await bootstrapNewTrends([])
+          } else if (shouldRefreshTrends(currentWeekAutomaticTrends, HOME_MIN_WEEKLY_TRENDS)) {
+            console.log(
+              "[App] Only",
+              currentWeekAutomaticTrends.length,
+              "automatic trends this week (need 3), bootstrapping new trends...",
+            )
+            await bootstrapNewTrends(trends.map((t) => t.title))
+          } else {
+            console.log(
+              "[App] Found",
+              currentWeekAutomaticTrends.length,
+              "automatic trends this week, no bootstrap needed",
+            )
+          }
+          if (win) win.__thryveResearchBootstrapped = true
+        } catch (error) {
+          console.error("[App] Error initializing trends:", error)
+        }
+      }
+
+      const p = run().finally(() => {
+        if (win) win.__thryveBootstrapPromise = null
+      })
+      if (win) win.__thryveBootstrapPromise = p
+      return p
     }
 
     const bootstrapNewTrends = async (existingTitles: string[]) => {

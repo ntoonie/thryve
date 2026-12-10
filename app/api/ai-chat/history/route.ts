@@ -68,6 +68,8 @@ export async function POST(request: NextRequest) {
       created_at: message.created_at || new Date().toISOString(),
       has_code: Boolean(message.has_code),
       utility_version_id: message.utility_version_id || undefined,
+      prototype_id: message.prototype_id || undefined,
+      prototype_title: message.prototype_title ? sanitizeString(String(message.prototype_title), { maxLength: 200 }) : undefined,
     }
 
     let conv = store.conversations.find((c) => c.id === conversationId)
@@ -147,5 +149,39 @@ export async function DELETE(request: NextRequest) {
   } catch (error: any) {
     console.error("[Chat-History DELETE] Error:", error)
     return NextResponse.json({ error: error?.message || "Failed to delete conversation" }, { status: 500 })
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const body = await request.json()
+    const { conversationId, title } = body
+    const cleanTitle = sanitizeString(String(title || ""), { maxLength: 120 }).trim()
+    if (!conversationId || !cleanTitle) {
+      return NextResponse.json({ error: "conversationId and title are required" }, { status: 400 })
+    }
+
+    const supabase = getHistorySupabaseClient()
+    if (!supabase) {
+      return NextResponse.json({ success: true })
+    }
+
+    const ownerKey = await resolveOwnerKey(request, supabase)
+    const store = await loadChatStore(supabase, ownerKey)
+    const conv = store.conversations.find((c) => c.id === conversationId)
+    if (!conv) {
+      return NextResponse.json({ error: "Conversation not found" }, { status: 404 })
+    }
+
+    conv.title = cleanTitle
+    await saveChatStore(supabase, ownerKey, store)
+
+    return NextResponse.json({
+      success: true,
+      conversations: summarizeConversations(store.conversations),
+    })
+  } catch (error: any) {
+    console.error("[Chat-History PATCH] Error:", error)
+    return NextResponse.json({ error: error?.message || "Failed to rename conversation" }, { status: 500 })
   }
 }

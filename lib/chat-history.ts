@@ -8,6 +8,8 @@ export interface StoredChatMessage {
   created_at: string
   has_code?: boolean
   utility_version_id?: string
+  prototype_id?: string
+  prototype_title?: string
 }
 
 export interface StoredConversation {

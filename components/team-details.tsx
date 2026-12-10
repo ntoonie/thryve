@@ -16,7 +16,11 @@ import {
   WifiOff,
   Edit2,
   Trash2,
+  UserMinus,
 } from "lucide-react"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -67,6 +71,11 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
   const [messagesLoading, setMessagesLoading] = useState(false)
   const [showInviteModal, setShowInviteModal] = useState(false)
   const [showHeaderMenu, setShowHeaderMenu] = useState(false)
+  const [workspaceName, setWorkspaceName] = useState(team?.name || "Workspace")
+  const [showRenameModal, setShowRenameModal] = useState(false)
+  const [renameInput, setRenameInput] = useState(team?.name || "")
+  const [confirmDeleteWorkspace, setConfirmDeleteWorkspace] = useState(false)
+  const [attachableItems, setAttachableItems] = useState<{ label: string; title: string; description: string; category: string; url: string }[]>([])
 
   const subscriptionRef = useRef<any>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
@@ -392,13 +401,130 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
           teamId: team.id,
         }),
       })
+      toast.success("Left workspace")
       onBack()
     } catch (error) {
       console.error("Error leaving workspace:", error)
+      toast.error("Failed to leave workspace")
     } finally {
       setLoading(false)
     }
   }
+
+  const handleRenameWorkspace = async () => {
+    if (!renameInput.trim()) return
+    try {
+      setLoading(true)
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "renameTeam",
+          teamId: team.id,
+          name: renameInput.trim(),
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) throw new Error(json.error || "Failed to rename")
+      setWorkspaceName(renameInput.trim())
+      setShowRenameModal(false)
+      toast.success("Workspace renamed")
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to rename workspace")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleDeleteWorkspace = async () => {
+    try {
+      setLoading(true)
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "deleteTeam",
+          teamId: team.id,
+        }),
+      })
+      if (!res.ok) throw new Error("Failed to delete workspace")
+      toast.success("Workspace deleted")
+      onBack()
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete workspace")
+    } finally {
+      setLoading(false)
+      setConfirmDeleteWorkspace(false)
+    }
+  }
+
+  const handleRemoveMember = async (memberId: string, memberName: string) => {
+    try {
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "removeMember",
+          teamId: team.id,
+          memberId,
+        }),
+      })
+      if (!res.ok) throw new Error("Failed to remove member")
+      setMembers((prev) => prev.filter((m) => m.id !== memberId))
+      toast.success(`Removed ${memberName}`)
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to remove member")
+    }
+  }
+
+  useEffect(() => {
+    if (!showCreateProject && !showEditProject) return
+    const loadAttachableItems = async () => {
+      try {
+        const headers = await getAuthHeaders()
+        const [protoRes, utilRes] = await Promise.all([
+          fetch("/api/prototypes/generate", { headers, cache: "no-store" }),
+          fetch("/api/utilities", { headers, cache: "no-store" }),
+        ])
+        const items: { label: string; title: string; description: string; category: string; url: string }[] = []
+        if (protoRes.ok) {
+          const pj = await protoRes.json()
+          for (const p of pj.prototypes || []) {
+            if (p.status === "Ready") {
+              items.push({
+                label: `[Prototype] ${p.title}`,
+                title: p.title,
+                description: p.description || "Interactive Prototype",
+                category: "Development",
+                url: p.v0_url || `/api/prototypes/preview/${p.id}`,
+              })
+            }
+          }
+        }
+        if (utilRes.ok) {
+          const uj = await utilRes.json()
+          for (const u of uj.utilities || []) {
+            if (u.status === "ready") {
+              items.push({
+                label: `[Dashboard] ${u.file_name}`,
+                title: `${u.file_name} Dashboard`,
+                description: `Analytics dashboard for ${u.file_name}`,
+                category: "Research",
+                url: u.dashboard_url || `/api/utilities/dashboard/${u.id}`,
+              })
+            }
+          }
+        }
+        setAttachableItems(items)
+      } catch {
+        // Non-critical convenience picker
+      }
+    }
+    loadAttachableItems()
+  }, [showCreateProject, showEditProject])
 
   const pinnedProject = pinnedProjects.length > 0 ? pinnedProjects[0] : null
 
@@ -409,7 +535,7 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
           <Button variant="ghost" size="sm" onClick={onBack} className="p-2">
             <ArrowLeft size={20} />
           </Button>
-          <h2 className="text-lg lg:text-3xl font-semibold lg:font-bold">{team.name}</h2>
+          <h2 className="text-lg lg:text-3xl font-semibold lg:font-bold">{workspaceName}</h2>
           <div className="relative">
             <Button
               variant="ghost"
@@ -454,11 +580,30 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
                   <button
                     onClick={() => {
                       setShowHeaderMenu(false)
+                      setRenameInput(workspaceName)
+                      setShowRenameModal(true)
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    Rename Workspace
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
                       handleLeaveWorkspace()
                     }}
-                    className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 border-t border-gray-100 mt-1 pt-2"
+                    className="w-full text-left px-4 py-2 text-sm text-orange-600 hover:bg-orange-50 border-t border-gray-100 mt-1 pt-2"
                   >
                     Leave Workspace
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
+                      setConfirmDeleteWorkspace(true)
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50"
+                  >
+                    Delete Workspace
                   </button>
                 </div>
               </>
@@ -691,15 +836,28 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
               {members.map((member) => (
                 <div
                   key={member.id}
-                  className="flex items-center gap-4 p-3 hover:bg-gray-50 rounded-lg transition-colors"
+                  className="flex items-center justify-between gap-4 p-3 hover:bg-gray-50 rounded-lg transition-colors"
                 >
-                  <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center font-semibold text-blue-700">
-                    {member.avatar}
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center font-semibold text-blue-700 flex-shrink-0">
+                      {member.avatar}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="font-medium text-gray-900 truncate">{member.name}</h4>
+                      <p className="text-sm text-gray-600">{member.role}</p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-medium text-gray-900">{member.name}</h4>
-                    <p className="text-sm text-gray-600">{member.role}</p>
-                  </div>
+                  {members.length > 1 && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => handleRemoveMember(member.id, member.name)}
+                      title={`Remove ${member.name}`}
+                      className="text-gray-400 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                    >
+                      <UserMinus size={16} />
+                    </Button>
+                  )}
                 </div>
               ))}
             </div>
@@ -892,6 +1050,37 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
               <CardTitle>Create New Project</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {attachableItems.length > 0 && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Attach Prototype or Dashboard (Optional)
+                  </label>
+                  <select
+                    className="w-full p-2.5 border border-gray-300 rounded-md text-sm bg-white"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const chosen = attachableItems.find((i) => i.url === e.target.value)
+                      if (chosen) {
+                        setNewProject((prev) => ({
+                          ...prev,
+                          title: prev.title || chosen.title,
+                          issue: prev.issue || chosen.description,
+                          category: chosen.category,
+                          url: chosen.url,
+                        }))
+                      }
+                    }}
+                  >
+                    <option value="">-- Select from your generated apps/dashboards --</option>
+                    {attachableItems.map((item) => (
+                      <option key={item.url} value={item.url}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Project Title *</label>
                 <Input
@@ -987,6 +1176,37 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
               <CardTitle>Edit Project</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {attachableItems.length > 0 && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Attach Prototype or Dashboard (Optional)
+                  </label>
+                  <select
+                    className="w-full p-2.5 border border-gray-300 rounded-md text-sm bg-white"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const chosen = attachableItems.find((i) => i.url === e.target.value)
+                      if (chosen) {
+                        setNewProject((prev) => ({
+                          ...prev,
+                          title: prev.title || chosen.title,
+                          issue: prev.issue || chosen.description,
+                          category: chosen.category,
+                          url: chosen.url,
+                        }))
+                      }
+                    }}
+                  >
+                    <option value="">-- Select from your generated apps/dashboards --</option>
+                    {attachableItems.map((item) => (
+                      <option key={item.url} value={item.url}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Project Title *</label>
                 <Input
@@ -1147,7 +1367,7 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
                       navigator.clipboard
                         .writeText(team.inviteCode)
                         .then(() => {
-                          // Show temporary success message
+                          toast.success("Invite code copied!")
                           const button = document.querySelector("[data-copy-button]") as HTMLElement
                           if (button) {
                             const originalText = button.textContent
@@ -1158,7 +1378,7 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
                           }
                         })
                         .catch(() => {
-                          alert(`Team Code: ${team.inviteCode}`)
+                          toast.info(`Team Code: ${team.inviteCode}`)
                         })
                     }
                   }}
@@ -1172,6 +1392,45 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
           </div>
         </div>
       )}
+
+      <Dialog open={showRenameModal} onOpenChange={setShowRenameModal}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rename Workspace</DialogTitle>
+            <DialogDescription>Update the display name for this team workspace.</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={renameInput}
+            onChange={(e) => setRenameInput(e.target.value)}
+            placeholder="Workspace name"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleRenameWorkspace()
+            }}
+          />
+          <DialogFooter className="flex gap-2">
+            <Button variant="outline" onClick={() => setShowRenameModal(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleRenameWorkspace}
+              disabled={loading || !renameInput.trim()}
+              className="bg-red-600 hover:bg-red-700 text-white"
+            >
+              Save Name
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDeleteWorkspace}
+        onOpenChange={setConfirmDeleteWorkspace}
+        title="Delete workspace?"
+        description="This permanently removes the workspace, projects, announcements, and team chat history."
+        onConfirm={handleDeleteWorkspace}
+        confirmLabel="Delete Workspace"
+        destructive
+      />
     </>
   )
 }

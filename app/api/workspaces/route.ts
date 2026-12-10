@@ -532,6 +532,61 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true })
     }
 
+    if (action === "renameTeam") {
+      const teamId = sanitizeString(body.teamId, { maxLength: 100 })
+      const name = sanitizeString(body.name, { maxLength: 120 })
+      if (!teamId || !name) {
+        return NextResponse.json({ error: "teamId and name are required" }, { status: 400 })
+      }
+      const { data, error } = await supabase
+        .from("teams")
+        .update({ name })
+        .eq("id", teamId)
+        .select()
+        .single()
+      if (error || !data) {
+        return NextResponse.json({ error: error?.message || "Failed to rename workspace" }, { status: 500 })
+      }
+      return NextResponse.json({ success: true, team: data })
+    }
+
+    if (action === "deleteTeam") {
+      const teamId = sanitizeString(body.teamId, { maxLength: 100 })
+      if (!teamId) {
+        return NextResponse.json({ error: "teamId is required" }, { status: 400 })
+      }
+      await Promise.all([
+        supabase.from("team_chat_messages").delete().eq("team_id", teamId),
+        supabase.from("team_announcements").delete().eq("team_id", teamId),
+        supabase.from("team_projects").delete().eq("team_id", teamId),
+        supabase.from("team_members").delete().eq("team_id", teamId),
+      ])
+      const { error } = await supabase.from("teams").delete().eq("id", teamId)
+      if (error) {
+        return NextResponse.json({ error: error.message || "Failed to delete workspace" }, { status: 500 })
+      }
+      delete meta.teams[teamId]
+      await saveWorkspacesMeta(supabase, meta)
+      return NextResponse.json({ success: true })
+    }
+
+    if (action === "removeMember") {
+      const teamId = sanitizeString(body.teamId, { maxLength: 100 })
+      const memberId = sanitizeString(body.memberId, { maxLength: 100 })
+      if (!teamId || !memberId) {
+        return NextResponse.json({ error: "teamId and memberId are required" }, { status: 400 })
+      }
+      const { error } = await supabase
+        .from("team_members")
+        .delete()
+        .eq("id", memberId)
+        .eq("team_id", teamId)
+      if (error) {
+        return NextResponse.json({ error: error.message || "Failed to remove member" }, { status: 500 })
+      }
+      return NextResponse.json({ success: true })
+    }
+
     return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 })
   } catch (error: any) {
     console.error("[Workspaces POST] Error:", error)

@@ -11,9 +11,12 @@ import {
   Heart,
   Share,
   Check,
+  Trash2,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { TrendDetailsSheet } from "@/components/trend-details-sheet"
@@ -606,7 +609,23 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
   const [completedCount, setCompletedCount] = useState(0)
   const [savedTrends, setSavedTrends] = useState<Set<string>>(new Set())
   const [sharedTrendId, setSharedTrendId] = useState<string | null>(null)
+  const [confirmDeleteTrendId, setConfirmDeleteTrendId] = useState<string | null>(null)
   const [debugInfo, setDebugInfo] = useState<any>(null)
+
+  const handleDeleteTrend = async (trendId: string) => {
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from("trends").delete().eq("id", trendId)
+      if (error) throw error
+      setTrends((prev) => prev.filter((t) => t.id !== trendId))
+      toast.success("Trend removed")
+    } catch (error: any) {
+      console.error("[TrendsScreen] Failed to delete trend:", error)
+      toast.error(error?.message || "Failed to remove trend")
+    } finally {
+      setConfirmDeleteTrendId(null)
+    }
+  }
 
   const handleShareTrend = async (trend: Trend) => {
     const shareText = `${trend.title}\n\n${trend.summary}`
@@ -653,9 +672,15 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         currentTrendsLength: trends.length
       })
 
-      // Prevent multiple executions
-      if (bootstrappedRef.current) {
-        await terminalLog("[TrendsScreen] Already bootstrapped, skipping auto-generation")
+      // Prevent multiple executions or duplicate bootstrap with Home
+      const win = typeof window !== "undefined" ? (window as any) : null
+      if (win?.__thryveBootstrapPromise) {
+        await win.__thryveBootstrapPromise
+      }
+      if (win?.__thryveResearchBootstrapped) {
+        bootstrappedRef.current = true
+      }
+      if (bootstrappedRef.current && trends.length > 0) {
         return
       }
 
@@ -700,7 +725,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
             generationTypes: currentWeekTrends.map(t => t.generationType)
           })
 
-          const shouldRefresh = shouldRefreshTrends(currentWeekTrends)
+          const shouldRefresh = !win?.__thryveResearchBootstrapped && shouldRefreshTrends(currentWeekTrends)
           await terminalLog("[TrendsScreen] Should refresh decision:", {
             shouldRefresh,
             currentWeekCount: currentWeekTrends.length,
@@ -1597,11 +1622,12 @@ Focus on creating a fully functional, production-ready prototype that users can 
                               "ai-chat-context",
                               JSON.stringify({
                                 type: "trend",
-                                id: trend.id, // Added missing trend ID
+                                id: trend.id,
                                 title: trend.title,
                                 category: trend.category,
                                 summary: trend.summary,
                                 interpretation: trend.interpretation,
+                                prototypePrompt: trend.prototypePrompt,
                               }),
                             )
                             window.dispatchEvent(new CustomEvent("switch-to-ai-chat"))
@@ -1637,6 +1663,15 @@ Focus on creating a fully functional, production-ready prototype that users can 
                           ) : (
                             <Share className="w-6 h-6 text-gray-400 hover:text-gray-600" />
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTrendId(trend.id)}
+                          title="Delete trend"
+                          aria-label={`Delete ${trend.title}`}
+                          className="flex items-center gap-1 hover:bg-red-50 px-2.5 py-2 rounded-lg transition-colors text-gray-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-5 h-5" />
                         </button>
                       </div>
                     </div>
@@ -1765,6 +1800,20 @@ Focus on creating a fully functional, production-ready prototype that users can 
             trendId={promptOpenFor} // Added trendId prop to connect trend to prototype
           />
         )}
+
+        <ConfirmDialog
+          open={!!confirmDeleteTrendId}
+          onOpenChange={(open) => {
+            if (!open) setConfirmDeleteTrendId(null)
+          }}
+          title="Remove trend?"
+          description="This will remove the trend from your feed."
+          onConfirm={() => {
+            if (confirmDeleteTrendId) handleDeleteTrend(confirmDeleteTrendId)
+          }}
+          confirmLabel="Remove"
+          destructive
+        />
 
         <div className="mt-8">
           <NewsSection />

@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button"
 import { Clipboard, Lightbulb, Loader2 } from "lucide-react"
 import { useState } from "react"
+import { toast } from "sonner"
 import { createClient } from "@/lib/supabase"
 
 interface PrototypePromptModalProps {
@@ -41,7 +42,7 @@ export function PrototypePromptModal({ open, onOpenChange, trendTitle, prompt, t
   const handleGeneratePrototype = async () => {
     if (!cleanPrompt || cleanPrompt.trim() === "") {
       console.error("[PROTOTYPE-MODAL] Empty or missing prompt!")
-      alert("Error: No prototype prompt available for this trend.")
+      toast.error("No prototype prompt available for this trend.")
       return
     }
 
@@ -91,9 +92,8 @@ CRITICAL REQUIREMENTS for functional prototype:
 
       if (response.ok) {
         onOpenChange(false)
-        alert(
-          `Prototype generation started for "${trendTitle}"! Check the Prototypes screen in a moment to interact with your prototype.`
-        )
+        toast.success(`Building prototype for "${trendTitle}"...`)
+        window.dispatchEvent(new CustomEvent("switch-to-prototypes"))
       } else {
         const errorData = await response.text()
         console.error("[PROTOTYPE-MODAL] API request failed:", errorData)
@@ -101,7 +101,7 @@ CRITICAL REQUIREMENTS for functional prototype:
       }
     } catch (error) {
       console.error("[PROTOTYPE-MODAL] GENERATION REQUEST FAILED:", error)
-      alert("Failed to generate prototype. Please try again.")
+      toast.error("Failed to generate prototype. Please try again.")
     } finally {
       setGenerating(false)
     }
