@@ -26,6 +26,7 @@ import { createClient } from "@/lib/supabase"
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { formatAttachedFilesContext } from "@/lib/file-attachments"
 
 interface Message {
   id: string
@@ -315,10 +316,10 @@ export function AIChatScreen() {
   const [dashboardUrl, setDashboardUrl] = useState<string | null>(null)
   const [dashboardFileName, setDashboardFileName] = useState<string>("")
 
-  // Helper function to ensure URL has proper protocol
+  // Helper function to ensure URL has proper protocol while keeping relative app routes intact
   const formatDashboardUrl = (url: string): string => {
     if (!url) return url
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (url.startsWith("/") || url.startsWith("http://") || url.startsWith("https://")) {
       return url
     }
     return `https://${url}`
@@ -533,29 +534,19 @@ export function AIChatScreen() {
       const supabase = createClient()
       const deploymentInfo: Record<string, { isDeployed: boolean; dashboardUrl?: string; isExpired?: boolean }> = {}
 
-      // Find all messages with utility_version_id
-      const versionIds = messages
-        .filter(msg => msg.utility_version_id)
-        .map(msg => msg.utility_version_id!)
-
-      if (versionIds.length > 0) {
-        // Check deployment status for these versions
-        const { data: versions } = await supabase
-          .from("utility_versions")
-          .select("id, is_deployed, dashboard_url, dashboard_expires_at")
-          .in("id", versionIds)
-
-        if (versions) {
-          const now = new Date()
-          versions.forEach(version => {
-            // Check if dashboard has expired using dashboard_expires_at column
-            const isExpired = version.dashboard_expires_at &&
-              now > new Date(version.dashboard_expires_at)
-
+      // Check deployment status for persisted utility versions via Storage-backed API
+      if (contextInfo?.type === "utility" && contextInfo.id) {
+        const res = await fetch(`/api/utilities?versionsFor=${encodeURIComponent(contextInfo.id)}`, {
+          cache: "no-store",
+        })
+        if (res.ok) {
+          const json = await res.json()
+          const versionsList = Array.isArray(json.versions) ? json.versions : []
+          versionsList.forEach((version: any) => {
             deploymentInfo[version.id] = {
-              isDeployed: version.is_deployed && !isExpired,
-              dashboardUrl: (version.is_deployed && !isExpired) ? version.dashboard_url : undefined,
-              isExpired: !!isExpired
+              isDeployed: Boolean(version.is_deployed),
+              dashboardUrl: version.is_deployed ? version.dashboard_url : undefined,
+              isExpired: false,
             }
           })
         }
@@ -769,17 +760,16 @@ export function AIChatScreen() {
       console.log("Context type:", contextInfo?.type)
       console.log("=".repeat(60))
 
+      const attachmentContext = await formatAttachedFilesContext(attachments)
+      const apiMessage = `${messageContent}${attachmentContext}`.trim()
+
       let apiResponse
       if (contextInfo?.type === "utility") {
-        console.log("Making API request to utilities AI API")
-        console.log("- Endpoint: /api/ai-chat/utilities")
-        console.log("- Request body:")
         const requestBody = {
-          message: messageContent,
+          message: apiMessage,
           conversationHistory: messages.slice(-10),
           utilityContext: contextInfo,
         }
-        console.log(JSON.stringify(requestBody, null, 2))
 
         apiResponse = await fetch("/api/ai-chat/utilities", {
           method: "POST",
@@ -787,15 +777,12 @@ export function AIChatScreen() {
           body: JSON.stringify(requestBody),
         })
       } else {
-        console.log("💬 Making API request to simple chat API")
         const requestBody = {
-          message: messageContent,
+          message: apiMessage,
           context_type: contextInfo?.type || "general",
           context_info: contextInfo,
           conversation_history: messages.slice(-10),
         }
-        console.log("- Request body:")
-        console.log(JSON.stringify(requestBody, null, 2))
 
         apiResponse = await fetch("/api/ai-chat-simple", {
           method: "POST",
@@ -862,107 +849,55 @@ export function AIChatScreen() {
         console.log("Message length:", messageContent.length)
         console.log("=".repeat(80))
 
-        // If we have code blocks, treat this as a code revision regardless of backend flag
+        // If we have code blocks (HTML dashboard or Python script), track and save revision
         const hasCode = detectedCodeBlocks.length > 0
-        const isPythonCode = detectedCodeBlocks.some(
+        const htmlBlock = detectedCodeBlocks.find(
+          (block) =>
+            block.language === "html" ||
+            /<html[\s>]/i.test(block.code) ||
+            /<!doctype html/i.test(block.code),
+        )
+        const pythonBlock = detectedCodeBlocks.find(
           (block) =>
             block.language === "python" ||
-            (!block.language && block.code.includes("import ")) || // Detect Python by imports
-            (!block.language && (block.code.includes("def ") || block.code.includes("class "))), // Detect Python by syntax
+            (!block.language &&
+              (block.code.includes("import ") || block.code.includes("def ") || block.code.includes("class "))),
         )
+        const deployableBlock = htmlBlock || pythonBlock
 
-        // Set has_code flag immediately so accordion shows up
         botMessage.has_code = hasCode
 
-        if (hasCode && isPythonCode) {
-          // Find the main Python code block
-          const pythonBlock = detectedCodeBlocks.find(
-            (block) =>
-              block.language === "python" ||
-              (!block.language &&
-                (block.code.includes("import ") || block.code.includes("def ") || block.code.includes("class "))),
-          )
+        if (hasCode && deployableBlock && contextInfo.id) {
+          const updatedCode = deployableBlock.code
+          botMessage.extractedCode = updatedCode
 
-          if (pythonBlock) {
-            const updatedCode = pythonBlock.code
-
-            console.log("=".repeat(80))
-            console.log("CODE REVISION DETECTED - EXTRACTED CODE:")
-            console.log("=".repeat(80))
-            console.log("Code language:", pythonBlock.language || "detected-python")
-            console.log("Code length:", updatedCode.length, "characters")
-            console.log("Utility ID:", contextInfo.id)
-            console.log("User message:", messageContent.substring(0, 100) + "...")
-            console.log("=".repeat(80))
-
-            botMessage.extractedCode = updatedCode
-
-            // Save the code revision as a new version
-            try {
-              const supabase = createClient()
-
-              console.log("Starting database operations...")
-              const userResult = await supabase.auth.getUser()
-              console.log("- User result:", userResult.data.user?.id ? "Found" : "Not found")
-
-              const { data: versionData, error: versionError } = await supabase.rpc("get_next_version_number", {
-                utility_uuid: contextInfo.id,
-              })
-
-              // Ensure version numbers in utility_versions start from 2 (since v1 is in utilities table)
-              const nextVersion = Math.max(versionData || 1, 2)
-              console.log("- Next version will be:", nextVersion)
-
-              const versionInsert = {
-                utility_id: contextInfo.id,
-                user_id: userResult.data.user?.id,
-                version_number: nextVersion,
-                version_description: `AI revision: ${messageContent.substring(0, 50)}...`,
-                generated_code: updatedCode,
-              }
-
-              const { data: insertedVersion, error: versionError2 } = await supabase
-                .from("utility_versions")
-                .insert(versionInsert)
-                .select()
-                .single()
-
-              if (versionError2) {
-                console.error("Error saving code version:", versionError2)
-              } else {
-                console.log("Code revision saved as version", nextVersion, "with ID:", insertedVersion.id)
-                // Link this message to the created version
-                botMessage.utility_version_id = insertedVersion.id
-
-                // Mark this version as not deployed initially
-                setVersionDeploymentInfo(prev => ({
+          try {
+            const versionRes = await fetch("/api/utilities", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "saveVersion",
+                utilityId: contextInfo.id,
+                generatedCode: updatedCode,
+                description: `AI revision: ${messageContent.substring(0, 60)}`,
+              }),
+            })
+            if (versionRes.ok) {
+              const versionJson = await versionRes.json()
+              if (versionJson.version?.id) {
+                botMessage.utility_version_id = versionJson.version.id
+                setVersionDeploymentInfo((prev) => ({
                   ...prev,
-                  [insertedVersion.id]: {
+                  [versionJson.version.id]: {
                     isDeployed: false,
-                    dashboardUrl: undefined
-                  }
+                    dashboardUrl: undefined,
+                  },
                 }))
               }
-
-              const { data: utilityUpdate, error: updateError } = await supabase
-                .from("utilities")
-                .update({
-                  generated_code: updatedCode,
-                  updated_at: new Date().toISOString(),
-                })
-                .eq("id", contextInfo.id)
-
-              if (updateError) {
-                console.error("Error updating utility:", updateError)
-              } else {
-                console.log("Utility updated with new code")
-              }
-            } catch (error) {
-              console.error("Error in code revision save:", error)
             }
+          } catch (error) {
+            console.error("Error saving utility code revision:", error)
           }
-        } else if (hasCode) {
-          console.log("Code blocks found but not Python - skipping version save")
         }
       }
 
@@ -1714,16 +1649,23 @@ export function AIChatScreen() {
                                                           // FIRST: Try to get updated code from THIS specific message
                                                           let updatedCode = message.extractedCode
 
-                                                          // FALLBACK: Extract from message content if not stored
+                                                          // FALLBACK: Extract HTML or Python block from message content if not stored
                                                           if (!updatedCode) {
                                                             const codeBlocks = extractCodeBlocks(message.content)
-                                                            const pythonBlock = codeBlocks.find(
-                                                              (block) =>
-                                                                block.language === "python" ||
-                                                                block.code.includes("streamlit"),
-                                                            )
-                                                            if (pythonBlock) {
-                                                              updatedCode = pythonBlock.code
+                                                            const targetBlock =
+                                                              codeBlocks.find(
+                                                                (block) =>
+                                                                  block.language === "html" ||
+                                                                  /<html[\s>]/i.test(block.code) ||
+                                                                  /<!doctype html/i.test(block.code),
+                                                              ) ||
+                                                              codeBlocks.find(
+                                                                (block) =>
+                                                                  block.language === "python" ||
+                                                                  block.code.includes("streamlit"),
+                                                              )
+                                                            if (targetBlock) {
+                                                              updatedCode = targetBlock.code
                                                             }
                                                           }
 
@@ -1769,93 +1711,20 @@ export function AIChatScreen() {
                                                           const result = await response.json()
 
                                                           if (result.success && result.dashboardUrl) {
-                                                            console.log(
-                                                              "[AI-Chat] Dashboard deployed successfully:",
-                                                              result.dashboardUrl,
-                                                            )
-
-                                                            // Update the database
-                                                            const supabase = createClient()
-                                                            const expiresAt = new Date(
-                                                              Date.now() + 60 * 60 * 1000,
-                                                            ).toISOString()
-
-                                                            // Update utilities table
-                                                            await supabase
-                                                              .from("utilities")
-                                                              .update({
-                                                                status: "ready",
-                                                                dashboard_url: result.dashboardUrl,
-                                                                sandbox_id: result.sandboxId,
-                                                                dashboard_expires_at: expiresAt,
-                                                                error_message: null,
-                                                              })
-                                                              .eq("id", contextInfo.id)
-
-                                                            // Mark all versions as not deployed first
-                                                            await supabase
-                                                              .from("utility_versions")
-                                                              .update({
-                                                                is_deployed: false,
-                                                                dashboard_url: null,
-                                                                sandbox_id: null,
-                                                                dashboard_expires_at: null,
-                                                              })
-                                                              .eq("utility_id", contextInfo.id)
-
-                                                            // Mark the specific version from this message as deployed
                                                             if (message.utility_version_id) {
-                                                              await supabase
-                                                                .from("utility_versions")
-                                                                .update({
-                                                                  is_deployed: true,
-                                                                  dashboard_url: result.dashboardUrl,
-                                                                  sandbox_id: result.sandboxId,
-                                                                  deployed_at: new Date().toISOString(),
-                                                                  dashboard_expires_at: expiresAt,
-                                                                })
-                                                                .eq("id", message.utility_version_id)
-
-                                                              console.log("[AI-Chat] Marked version", message.utility_version_id, "as deployed")
-
-                                                              // Update local deployment info
-                                                              setVersionDeploymentInfo(prev => ({
+                                                              setVersionDeploymentInfo((prev) => ({
                                                                 ...prev,
                                                                 [message.utility_version_id!]: {
                                                                   isDeployed: true,
                                                                   dashboardUrl: result.dashboardUrl,
-                                                                  isExpired: false
-                                                                }
+                                                                  isExpired: false,
+                                                                },
                                                               }))
-                                                            } else {
-                                                              // Fallback: mark latest version as deployed
-                                                              const { data: latestVersion } = await supabase
-                                                                .from("utility_versions")
-                                                                .select("id")
-                                                                .eq("utility_id", contextInfo.id)
-                                                                .order("version_number", { ascending: false })
-                                                                .limit(1)
-                                                                .single()
-
-                                                              if (latestVersion) {
-                                                                await supabase
-                                                                  .from("utility_versions")
-                                                                  .update({
-                                                                    is_deployed: true,
-                                                                    dashboard_url: result.dashboardUrl,
-                                                                    sandbox_id: result.sandboxId,
-                                                                    deployed_at: new Date().toISOString(),
-                                                                    dashboard_expires_at: expiresAt,
-                                                                  })
-                                                                  .eq("id", latestVersion.id)
-                                                              }
                                                             }
 
-                                                            setDeploymentStatus(prev => ({ ...prev, [message.id]: "deployed" }))
-
-                                                            // Show the dashboard in modal
+                                                            setDeploymentStatus((prev) => ({ ...prev, [message.id]: "deployed" }))
                                                             setDashboardUrl(formatDashboardUrl(result.dashboardUrl))
-                                                            setDashboardFileName(contextInfo.file_name || "dashboard.py")
+                                                            setDashboardFileName(contextInfo.file_name || "dashboard.html")
                                                           } else {
                                                             console.error("[AI-Chat] Deployment failed:", result.error)
                                                             alert(

@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { appendUtilityVersion, loadUtilityVersions } from "@/lib/utility-revisions"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -9,6 +10,13 @@ export async function GET(request: NextRequest) {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey)
+
+    const { searchParams } = new URL(request.url)
+    const versionsFor = searchParams.get("versionsFor")
+    if (versionsFor) {
+      const versions = await loadUtilityVersions(supabaseAdmin, versionsFor)
+      return NextResponse.json({ success: true, versions })
+    }
 
     // Check optional authenticated user from header
     let userId: string | null = null
@@ -72,6 +80,33 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ success: true })
   } catch (err: any) {
     console.error("[API Utilities] Delete error:", err)
+    return NextResponse.json({ error: err?.message || "Internal server error" }, { status: 500 })
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json()
+    const { action, utilityId, generatedCode, description } = body
+    if (action !== "saveVersion" || !utilityId || !generatedCode) {
+      return NextResponse.json({ error: "action='saveVersion', utilityId, and generatedCode are required" }, { status: 400 })
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey)
+
+    const version = await appendUtilityVersion(supabaseAdmin, {
+      utilityId,
+      description: description || "AI-revised dashboard",
+      generatedCode,
+      dashboardUrl: `/api/utilities/dashboard/${utilityId}`,
+      markDeployed: false,
+    })
+
+    return NextResponse.json({ success: true, version })
+  } catch (err: any) {
+    console.error("[API Utilities] Save version error:", err)
     return NextResponse.json({ error: err?.message || "Internal server error" }, { status: 500 })
   }
 }

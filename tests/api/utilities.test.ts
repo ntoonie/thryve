@@ -8,7 +8,7 @@ vi.mock("@supabase/supabase-js", async () => {
 })
 
 import { supabaseMock } from "../helpers/supabase-mock"
-import { DELETE, GET } from "@/app/api/utilities/route"
+import { DELETE, GET, POST } from "@/app/api/utilities/route"
 
 function request(url = "http://localhost/api/utilities", method = "GET", authHeader?: string) {
   return new NextRequest(url, {
@@ -66,6 +66,32 @@ describe("GET /api/utilities", () => {
   })
 })
 
+describe("POST /api/utilities", () => {
+  beforeEach(() => supabaseMock.reset())
+
+  it("saves a code revision for a utility", async () => {
+    supabaseMock.setStorageDownload(async () => ({ data: null, error: { message: "Not found" } }))
+    supabaseMock.onTable("utilities", () => ({ data: null, error: null }))
+
+    const req = new NextRequest("http://localhost/api/utilities", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "saveVersion",
+        utilityId: "util-1",
+        generatedCode: "<!DOCTYPE html><html></html>",
+        description: "Updated color palette",
+      }),
+    })
+
+    const res = await POST(req)
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.success).toBe(true)
+    expect(json.version.version_number).toBe(1)
+    expect(json.version.generated_code).toBe("<!DOCTYPE html><html></html>")
+  })
+})
+
 describe("DELETE /api/utilities", () => {
   beforeEach(() => supabaseMock.reset())
 
@@ -108,5 +134,31 @@ describe("DELETE /api/utilities", () => {
 
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: "boom" })
+  })
+})
+
+describe("POST /api/utilities", () => {
+  beforeEach(() => supabaseMock.reset())
+
+  it("saves a code revision for a utility", async () => {
+    supabaseMock.setStorageDownload(async () => ({ data: null, error: { message: "Not found" } }))
+    supabaseMock.onTable("utilities", () => ({ data: null, error: null }))
+
+    const req = new NextRequest("http://localhost/api/utilities", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "saveVersion",
+        utilityId: "util-1",
+        generatedCode: "<!DOCTYPE html><html></html>",
+        description: "Updated color palette",
+      }),
+    })
+
+    const res = await POST(req)
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.success).toBe(true)
+    expect(json.version.version_number).toBe(1)
+    expect(json.version.generated_code).toBe("<!DOCTYPE html><html></html>")
   })
 })

@@ -30,6 +30,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
 import { Textarea } from "@/components/ui/textarea"
 import { WebBrowserModal } from "@/components/web-browser-modal"
+import { formatAttachedFilesContext } from "@/lib/file-attachments"
 import ReactMarkdown from "react-markdown"
 
 interface V0ChatMessage {
@@ -284,7 +285,8 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
 
   const sendMessage = async (messageContent?: string, isEdit = false) => {
     const content = messageContent || input
-    if ((!content.trim() && selectedFiles.length === 0) || isSending) return
+    const filesToSend = messageContent ? [] : selectedFiles
+    if ((!content.trim() && filesToSend.length === 0) || isSending) return
 
     setIsSending(true)
     if (!messageContent) {
@@ -295,10 +297,10 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
 
     const userMessage: V0ChatMessage = {
       id: `temp-${Date.now()}`,
-      content,
+      content: content || (filesToSend.length > 0 ? `Attached ${filesToSend.map((f) => f.name).join(", ")}` : ""),
       role: "user",
       createdAt: new Date().toISOString(),
-      attachments: selectedFiles.map((file, index) => ({
+      attachments: filesToSend.map((file, index) => ({
         id: `${Date.now()}-${index}`,
         name: file.name,
         size: file.size,
@@ -321,6 +323,9 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
     setMessages((prev) => [...prev, loadingMessage])
 
     try {
+      const attachmentContext = await formatAttachedFilesContext(filesToSend)
+      const apiMessage = `${content}${attachmentContext}`.trim()
+
       const response = await fetch("/api/v0-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -329,7 +334,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           chatId,
           prototypeId: prototype.id,
           threadId: activeThreadId || undefined,
-          message: content,
+          message: apiMessage,
         }),
       })
 

@@ -135,97 +135,17 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   useEffect(() => {
     const fetchUserProfile = async () => {
       try {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] =================================",
-            data: {},
-          }),
-        })
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] FETCHING USER PROFILE FOR NAME",
-            data: {},
-          }),
-        })
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] =================================",
-            data: {},
-          }),
-        })
-
         const supabase = createClient()
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Getting authenticated user...",
-            data: {},
-          }),
-        })
-
         const {
           data: { user },
-          error: authError,
         } = await supabase.auth.getUser()
 
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Auth result:",
-            data: {
-              hasUser: !!user,
-              userId: user?.id,
-              userEmail: user?.email,
-              authError: authError?.message,
-              authErrorCode: authError?.code,
-            },
-          }),
-        })
-
         if (user) {
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[PROTOTYPES-PROFILE] Querying profiles table...",
-              data: {
-                queryUserId: user.id,
-              },
-            }),
-          })
-
-          const { data: profile, error: profileError } = await supabase
+          const { data: profile } = await supabase
             .from("profiles")
             .select("first_name, last_name")
             .eq("id", user.id)
             .single()
-
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[PROTOTYPES-PROFILE] Profile query result:",
-              data: {
-                hasProfile: !!profile,
-                firstName: profile?.first_name,
-                lastName: profile?.last_name,
-                profileError: profileError?.message,
-                profileErrorCode: profileError?.code,
-                rawProfileData: profile,
-              },
-            }),
-          })
 
           if (profile?.first_name) {
             setFirstName(profile.first_name)
@@ -262,18 +182,7 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
           }
         }
       } catch (error) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Error fetching user profile:",
-            data: {
-              errorMessage: error instanceof Error ? error.message : String(error),
-              errorStack: error instanceof Error ? error.stack : undefined,
-            },
-          }),
-        })
-        console.error("Error fetching user profile:", error)
+        console.error("[PROTOTYPES-PROFILE] Error fetching user profile:", error)
       }
     }
 

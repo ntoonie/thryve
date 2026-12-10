@@ -91,4 +91,26 @@ describe("/api/workspaces", () => {
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: "Invalid team code" })
   })
+
+  it("deletes a project and removes metadata", async () => {
+    supabaseMock.onTable("team_projects", () => ({ data: null, error: null }))
+    const res = await POST(postReq({ action: "deleteProject", teamId: "t1", projectId: "p1" }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true })
+
+    const deleteQ = supabaseMock.findQuery((q) => q.table === "team_projects" && q.action === "delete")
+    expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["id", "p1"] })
+  })
+
+  it("allows an authenticated user to leave a workspace", async () => {
+    supabaseMock.setUser({ id: "user-1", email: "john@example.com" })
+    supabaseMock.onTable("team_members", () => ({ data: null, error: null }))
+    const res = await POST(postReq({ action: "leaveTeam", teamId: "t1" }, "tok"))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true })
+
+    const deleteQ = supabaseMock.findQuery((q) => q.table === "team_members" && q.action === "delete")
+    expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["team_id", "t1"] })
+    expect(deleteQ?.chain).toContainEqual({ method: "eq", args: ["user_id", "user-1"] })
+  })
 })

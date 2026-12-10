@@ -10,6 +10,7 @@ import {
   Search,
   Heart,
   Share,
+  Check,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react"
@@ -87,21 +88,12 @@ const TRENDS_PER_PAGE = 3
 
 type SortOption = "newest" | "impact-high" | "impact-low" | "category" | "completed" | "saved"
 
-// Custom logger that sends logs to terminal via API
+// Local structured logger (avoid broken /api/debug endpoint calls)
 const terminalLog = async (message: string, data?: any) => {
-  try {
-    await fetch('/api/debug', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        data: data ? JSON.stringify(data, null, 2) : undefined,
-        timestamp: new Date().toISOString()
-      })
-    })
-  } catch (error) {
-    // Fallback to console if API fails
+  if (data !== undefined) {
     console.log(message, data)
+  } else {
+    console.log(message)
   }
 }
 
@@ -613,7 +605,23 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
   const [searchingCategory, setSearchingCategory] = useState(false)
   const [completedCount, setCompletedCount] = useState(0)
   const [savedTrends, setSavedTrends] = useState<Set<string>>(new Set())
+  const [sharedTrendId, setSharedTrendId] = useState<string | null>(null)
   const [debugInfo, setDebugInfo] = useState<any>(null)
+
+  const handleShareTrend = async (trend: Trend) => {
+    const shareText = `${trend.title}\n\n${trend.summary}`
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: trend.title, text: shareText })
+      } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareText)
+      }
+      setSharedTrendId(trend.id)
+      setTimeout(() => setSharedTrendId((prev) => (prev === trend.id ? null : prev)), 2000)
+    } catch {
+      // User cancelled share or clipboard unavailable
+    }
+  }
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -1617,7 +1625,19 @@ Focus on creating a fully functional, production-ready prototype that users can 
                               }`}
                           />
                         </button>
-                        <Share className="w-6 h-6 text-gray-400 ml-2" />
+                        <button
+                          type="button"
+                          onClick={() => handleShareTrend(trend)}
+                          title="Share trend"
+                          aria-label={`Share ${trend.title}`}
+                          className="flex items-center gap-1 hover:bg-gray-50 px-3 py-2 rounded-lg transition-colors"
+                        >
+                          {sharedTrendId === trend.id ? (
+                            <Check className="w-5 h-5 text-green-600" />
+                          ) : (
+                            <Share className="w-6 h-6 text-gray-400 hover:text-gray-600" />
+                          )}
+                        </button>
                       </div>
                     </div>
 

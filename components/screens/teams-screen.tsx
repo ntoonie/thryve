@@ -205,6 +205,7 @@ export function TeamsScreen() {
 
   const handleBackFromTeamDetails = () => {
     setSelectedTeam(null)
+    fetchTeams()
   }
 
   if (selectedTeam) {

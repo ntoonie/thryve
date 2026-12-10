@@ -14,6 +14,8 @@ import {
   Send,
   Wifi,
   WifiOff,
+  Edit2,
+  Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -64,6 +66,7 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
   const [isLive, setIsLive] = useState(false)
   const [messagesLoading, setMessagesLoading] = useState(false)
   const [showInviteModal, setShowInviteModal] = useState(false)
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false)
 
   const subscriptionRef = useRef<any>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
@@ -354,6 +357,49 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     }
   }
 
+  const handleDeleteProject = async (projectId: string) => {
+    try {
+      setLoading(true)
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "deleteProject",
+          teamId: team.id,
+          projectId,
+        }),
+      })
+      if (res.ok) {
+        await fetchTeamData(true)
+      }
+    } catch (error) {
+      console.error("Error deleting project:", error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleLeaveWorkspace = async () => {
+    try {
+      setLoading(true)
+      const headers = await getAuthHeaders()
+      await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "leaveTeam",
+          teamId: team.id,
+        }),
+      })
+      onBack()
+    } catch (error) {
+      console.error("Error leaving workspace:", error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const pinnedProject = pinnedProjects.length > 0 ? pinnedProjects[0] : null
 
   return (
@@ -364,9 +410,60 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
             <ArrowLeft size={20} />
           </Button>
           <h2 className="text-lg lg:text-3xl font-semibold lg:font-bold">{team.name}</h2>
-          <Button variant="ghost" size="sm" className="p-2">
-            <MoreVertical size={20} />
-          </Button>
+          <div className="relative">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowHeaderMenu((prev) => !prev)}
+              className="p-2"
+              aria-label="Workspace options"
+            >
+              <MoreVertical size={20} />
+            </Button>
+            {showHeaderMenu && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setShowHeaderMenu(false)} />
+                <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-xl shadow-lg border border-gray-200 py-1.5 z-30">
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
+                      setShowInviteModal(true)
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    Invite Members
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
+                      setShowAllProjects(true)
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    All Projects
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
+                      setShowMembersSheet(true)
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    Workspace Members
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowHeaderMenu(false)
+                      handleLeaveWorkspace()
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 border-t border-gray-100 mt-1 pt-2"
+                  >
+                    Leave Workspace
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="overflow-y-auto pb-24 relative z-10" style={{ height: "calc(100vh - 73px)" }}>
@@ -723,18 +820,39 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
                             </p>
                           )}
                         </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleTogglePin(project.id, project.is_pinned)}
-                          className={`ml-2 ${
-                            project.is_pinned
-                              ? "text-red-600 hover:text-red-700 hover:bg-red-50"
-                              : "text-gray-400 hover:text-red-600 hover:bg-red-50"
-                          }`}
-                        >
-                          {project.is_pinned ? <PinOff size={16} /> : <Pin size={16} />}
-                        </Button>
+                        <div className="flex items-center gap-1 ml-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleTogglePin(project.id, project.is_pinned)}
+                            title={project.is_pinned ? "Unpin" : "Pin"}
+                            className={
+                              project.is_pinned
+                                ? "text-red-600 hover:text-red-700 hover:bg-red-50"
+                                : "text-gray-400 hover:text-red-600 hover:bg-red-50"
+                            }
+                          >
+                            {project.is_pinned ? <PinOff size={16} /> : <Pin size={16} />}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openEditProject(project)}
+                            title="Edit project"
+                            className="text-gray-500 hover:text-gray-800 hover:bg-gray-100"
+                          >
+                            <Edit2 size={16} />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleDeleteProject(project.id)}
+                            title="Delete project"
+                            className="text-gray-400 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 size={16} />
+                          </Button>
+                        </div>
                       </div>
                       {project.url && (
                         <Button

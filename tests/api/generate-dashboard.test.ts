@@ -133,4 +133,34 @@ describe("POST /api/generate-dashboard", () => {
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ success: false, error: "quota exceeded" })
   })
+
+  it("directly deploys supplied HTML when isRedeployment is true without invoking Gemini", async () => {
+    registerUtility({ file_link: "guest/1-a.csv", file_name: "a.csv", generated_code: "<html>old</html>" })
+    const customHtml = "<!DOCTYPE html><html><body><h1>Edited</h1><canvas></canvas><script>new Chart()</script></body></html>"
+
+    const res = await POST(
+      postRequest({
+        utilityId: "util-1",
+        fileName: "a.csv",
+        generatedCode: customHtml,
+        isRedeployment: true,
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(geminiMock).not.toHaveBeenCalled()
+    expect(await res.json()).toEqual({
+      success: true,
+      dashboardUrl: "/api/utilities/dashboard/util-1",
+      generatedCode: customHtml,
+    })
+
+    const update = supabaseMock.findQuery((q) => q.table === "utilities" && q.action === "update")
+    expect(update?.payload).toMatchObject({
+      status: "ready",
+      generated_code: customHtml,
+      dashboard_url: "/api/utilities/dashboard/util-1",
+      error_message: null,
+    })
+  })
 })

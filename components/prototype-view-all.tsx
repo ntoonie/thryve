@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import {
   Eye,
   Search,
@@ -9,6 +9,7 @@ import {
   TrendingUp,
   Bookmark,
   Share2,
+  Check,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react"
@@ -38,11 +39,66 @@ interface PrototypeViewAllProps {
 }
 
 const PROTOTYPES_PER_PAGE = 3
+const BOOKMARKS_KEY = "thryve.bookmarked_prototypes.v1"
 
 export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) {
   const [webBrowserUrl, setWebBrowserUrl] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const [currentPage, setCurrentPage] = useState(1)
+  const [sortMode, setSortMode] = useState<"default" | "title" | "priority">("default")
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set())
+  const [sharedId, setSharedId] = useState<string | null>(null)
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(BOOKMARKS_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed)) setBookmarkedIds(new Set(parsed))
+      }
+    } catch {
+      // ignore localStorage read error
+    }
+  }, [])
+
+  const toggleBookmark = (id: string) => {
+    setBookmarkedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      try {
+        localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(Array.from(next)))
+      } catch {
+        // ignore localStorage write error
+      }
+      return next
+    })
+  }
+
+  const handleCycleSort = () => {
+    setSortMode((prev) => (prev === "default" ? "priority" : prev === "priority" ? "title" : "default"))
+    setCurrentPage(1)
+  }
+
+  const handleSharePrototype = async (prototype: Prototype) => {
+    const shareUrl =
+      prototype.url && prototype.url !== "#"
+        ? prototype.url.startsWith("http")
+          ? prototype.url
+          : `${window.location.origin}${prototype.url}`
+        : window.location.href
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: prototype.title, text: prototype.description, url: shareUrl })
+      } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl)
+      }
+      setSharedId(prototype.id)
+      setTimeout(() => setSharedId((prev) => (prev === prototype.id ? null : prev)), 2000)
+    } catch {
+      // ignore cancelled share
+    }
+  }
 
   const { paginatedPrototypes, totalPages } = useMemo(() => {
     let filtered = [...prototypes]
@@ -57,6 +113,13 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
       )
     }
 
+    if (sortMode === "title") {
+      filtered.sort((a, b) => a.title.localeCompare(b.title))
+    } else if (sortMode === "priority") {
+      const weight = { High: 3, Medium: 2, Low: 1 }
+      filtered.sort((a, b) => (weight[b.priority] || 0) - (weight[a.priority] || 0))
+    }
+
     const totalPages = Math.ceil(filtered.length / PROTOTYPES_PER_PAGE)
     const startIndex = (currentPage - 1) * PROTOTYPES_PER_PAGE
     const endIndex = startIndex + PROTOTYPES_PER_PAGE
@@ -67,7 +130,7 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
       paginatedPrototypes,
       totalPages,
     }
-  }, [prototypes, searchQuery, currentPage])
+  }, [prototypes, searchQuery, currentPage, sortMode])
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
@@ -102,8 +165,15 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
       <div className="px-4 pb-20">
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-2xl font-bold text-gray-900">All Prototypes</h1>
-          <Button variant="ghost" size="sm" className="text-gray-600">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleCycleSort}
+            title={`Sort: ${sortMode}`}
+            className="text-gray-600 gap-1.5"
+          >
             <ArrowUpDown className="w-4 h-4" />
+            {sortMode !== "default" && <span className="text-xs capitalize">{sortMode}</span>}
           </Button>
         </div>
 
@@ -215,13 +285,29 @@ export function PrototypeViewAll({ prototypes, onBack }: PrototypeViewAllProps) 
                         ? "Generating..."
                         : "Unavailable"}
                   </Button>
-                  <Button variant="outline" size="icon" className="border-gray-300 bg-transparent relative">
-                    <div className="w-2 h-2 bg-blue-600 rounded-full absolute top-2 right-2"></div>
-                    <Bookmark className="w-4 h-4" />
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => toggleBookmark(prototype.id)}
+                    title={bookmarkedIds.has(prototype.id) ? "Remove bookmark" : "Bookmark prototype"}
+                    className={`border-gray-300 bg-transparent relative ${
+                      bookmarkedIds.has(prototype.id) ? "text-red-600 border-red-200 bg-red-50" : ""
+                    }`}
+                  >
+                    <Bookmark className={`w-4 h-4 ${bookmarkedIds.has(prototype.id) ? "fill-red-600" : ""}`} />
                   </Button>
-                  <Button variant="outline" size="icon" className="border-gray-300 bg-transparent relative">
-                    <div className="w-2 h-2 bg-purple-600 rounded-full absolute top-2 right-2"></div>
-                    <Share2 className="w-4 h-4" />
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => handleSharePrototype(prototype)}
+                    title="Share prototype"
+                    className="border-gray-300 bg-transparent relative"
+                  >
+                    {sharedId === prototype.id ? (
+                      <Check className="w-4 h-4 text-green-600" />
+                    ) : (
+                      <Share2 className="w-4 h-4" />
+                    )}
                   </Button>
                 </div>
               </CardContent>

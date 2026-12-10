@@ -493,6 +493,45 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, is_pinned: nextPin })
     }
 
+    if (action === "deleteProject") {
+      const projectId = sanitizeString(body.projectId, { maxLength: 100 })
+      const teamId = sanitizeString(body.teamId, { maxLength: 100 })
+      if (!projectId) {
+        return NextResponse.json({ error: "projectId is required" }, { status: 400 })
+      }
+
+      let deleteQuery = supabase.from("team_projects").delete().eq("id", projectId)
+      if (teamId) {
+        deleteQuery = deleteQuery.eq("team_id", teamId)
+      }
+      const { error } = await deleteQuery
+      if (error) {
+        return NextResponse.json({ error: error.message || "Failed to delete project" }, { status: 500 })
+      }
+
+      delete meta.projects[projectId]
+      await saveWorkspacesMeta(supabase, meta)
+      return NextResponse.json({ success: true })
+    }
+
+    if (action === "leaveTeam") {
+      const teamId = sanitizeString(body.teamId, { maxLength: 100 })
+      if (!teamId) {
+        return NextResponse.json({ error: "teamId is required" }, { status: 400 })
+      }
+      if (user?.id) {
+        const { error } = await supabase
+          .from("team_members")
+          .delete()
+          .eq("team_id", teamId)
+          .eq("user_id", user.id)
+        if (error) {
+          return NextResponse.json({ error: error.message || "Failed to leave workspace" }, { status: 500 })
+        }
+      }
+      return NextResponse.json({ success: true })
+    }
+
     return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 })
   } catch (error: any) {
     console.error("[Workspaces POST] Error:", error)

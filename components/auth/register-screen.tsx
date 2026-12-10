@@ -103,7 +103,7 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
     <main className="relative min-h-dvh w-full overflow-hidden">
       {/* Background image (no stretch) */}
       <img
-        src="assets/lucky.svg"
+        src="assets/Lucky.svg"
         alt="Background of people collaborating"
         className="pointer-events-none absolute inset-0 h-full w-full object-cover"
       />

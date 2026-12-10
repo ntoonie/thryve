@@ -2,7 +2,7 @@
 
 import type React from "react"
 import { useState, useRef, useEffect, useMemo } from "react"
-import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown } from "lucide-react"
+import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown, History, Trash2, Copy, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -49,6 +49,14 @@ function checkIsDashboardExpired(item: { dashboard_expires_at?: string | null })
   return new Date(item.dashboard_expires_at).getTime() < Date.now()
 }
 
+function normalizeDashboardUrl(url: string): string {
+  if (!url) return url
+  if (url.startsWith("/") || url.startsWith("http://") || url.startsWith("https://")) {
+    return url
+  }
+  return `https://${url}`
+}
+
 type SortOption = "newest" | "oldest" | "name" | "size" | "status"
 
 export function UtilitiesScreen() {
@@ -63,6 +71,8 @@ export function UtilitiesScreen() {
   const [searchQuery, setSearchQuery] = useState("")
   const [sortBy, setSortBy] = useState<SortOption>("newest")
   const [deployingVersions, setDeployingVersions] = useState<Set<string>>(new Set())
+  const [viewingVersionCode, setViewingVersionCode] = useState<{ versionNumber: number; code: string } | null>(null)
+  const [copiedVersionCode, setCopiedVersionCode] = useState(false)
 
   const [isUploading, setIsUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -84,11 +94,7 @@ export function UtilitiesScreen() {
         if (utility) {
           sessionStorage.removeItem("view-utility-dashboard")
           if (utility.dashboardUrl && !utility.isExpired) {
-            let cleanUrl = utility.dashboardUrl
-            if (!cleanUrl.startsWith("/") && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-              cleanUrl = `https://${cleanUrl}`
-            }
-            setDashboardUrl(cleanUrl)
+            setDashboardUrl(normalizeDashboardUrl(utility.dashboardUrl))
             setDashboardFileName(utility.name)
           } else if (utility.generatedCode) {
             handleRedeployDashboard(utility)
@@ -160,6 +166,14 @@ export function UtilitiesScreen() {
     if (!file) return
 
     console.log("[Utilities] Processing file for analysis:", file.name, file.size)
+    const ext = file.name.split(".").pop()?.toLowerCase()
+    if (ext === "xlsx" || ext === "xls") {
+      setUploadError(
+        `"${file.name}" is an Excel (.${ext}) file. Binary spreadsheet parsing is not enabled yet — please export your sheet as .csv and upload it here.`,
+      )
+      return
+    }
+
     setIsUploading(true)
     setUploadError(null)
 
@@ -344,15 +358,7 @@ export function UtilitiesScreen() {
 
   const handleViewDashboard = (file: UploadedFile) => {
     if (file.dashboardUrl) {
-      console.log("Opening existing dashboard:", file.dashboardUrl)
-
-      // Ensure the URL is properly formatted as an absolute URL
-      let cleanUrl = file.dashboardUrl
-      if (!cleanUrl.startsWith('/') && !cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-        cleanUrl = `https://${cleanUrl}`
-      }
-
-      console.log("Cleaned dashboard URL:", cleanUrl)
+      const cleanUrl = normalizeDashboardUrl(file.dashboardUrl)
       setDashboardUrl(cleanUrl)
       setDashboardFileName(file.name)
     } else {
@@ -445,12 +451,7 @@ export function UtilitiesScreen() {
           ),
         )
 
-        // Ensure the URL is properly formatted before setting state
-        let cleanUrl = result.dashboardUrl
-        if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-          cleanUrl = `https://${cleanUrl}`
-        }
-        setDashboardUrl(cleanUrl)
+        setDashboardUrl(normalizeDashboardUrl(result.dashboardUrl))
         setDashboardFileName(file.name)
       } else if (result.canRetry) {
         console.log("E2B deployment still failing, keeping redeploy option available")
@@ -529,177 +530,88 @@ export function UtilitiesScreen() {
 
   const loadVersionHistory = async (utilityId: string) => {
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-      if (!user) return
-
-      // Get the main utility data (this is v1)
-      const { data: utilityData, error: utilityError } = await supabase
-        .from("utilities")
-        .select("*")
-        .eq("id", utilityId)
-        .eq("user_id", user.id)
-        .single()
-
-      if (utilityError) throw utilityError
-
-      // Get additional versions (v2 and above)
-      const { data: versionData, error: versionError } = await supabase.rpc("get_utility_versions", {
-        utility_uuid: utilityId,
-        user_uuid: user.id,
+      const res = await fetch(`/api/utilities?versionsFor=${encodeURIComponent(utilityId)}`, {
+        cache: "no-store",
       })
-
-      if (versionError) throw versionError
-
-      // Combine the data: main utility is v1, then additional versions
-      const allVersions = []
-
-      // Add the main utility as v1
-      if (utilityData) {
-        allVersions.push({
-          id: utilityData.id, // Use utility ID for main version
-          version_number: 1,
-          version_description: "Initial version",
-          generated_code: utilityData.generated_code,
-          dashboard_url: utilityData.dashboard_url,
-          sandbox_id: utilityData.sandbox_id,
-          dashboard_expires_at: utilityData.dashboard_expires_at,
-          is_deployed: utilityData.status === 'ready' && !!utilityData.dashboard_url, // Check if utility is deployed
-          created_at: utilityData.created_at,
-          deployed_at: utilityData.dashboard_expires_at ? utilityData.created_at : null,
-          relative_time: new Date(utilityData.created_at).toLocaleDateString(),
-          is_main_version: true // Flag to identify this is from utilities table
-        })
+      const json = await res.json()
+      if (res.ok && Array.isArray(json.versions) && json.versions.length > 0) {
+        setVersions(json.versions)
+        setShowVersionHistory(utilityId)
+        return
       }
 
-      // Add additional versions (v2+)
-      if (versionData && versionData.length > 0) {
-        allVersions.push(
-          ...versionData.map((v: any) => ({
-            ...v,
-            is_main_version: false,
-          }))
-        )
-      }
-
-      // Sort by version number (descending)
-      allVersions.sort((a, b) => b.version_number - a.version_number)
-
-      setVersions(allVersions)
+      // Fallback single initial entry from client state if storage is empty
+      const utility = uploadedFiles.find((f) => f.id === utilityId)
+      setVersions(
+        utility
+          ? [
+              {
+                id: `v1-${utility.id}`,
+                utility_id: utility.id,
+                version_number: 1,
+                version_description: "Initial AI-generated dashboard",
+                generated_code: utility.generatedCode || "",
+                dashboard_url: utility.dashboardUrl || `/api/utilities/dashboard/${utility.id}`,
+                is_deployed: utility.status === "ready",
+                relative_time: utility.uploadedAt || "Recently",
+              },
+            ]
+          : [],
+      )
       setShowVersionHistory(utilityId)
     } catch (error) {
       console.error("Error loading version history:", error)
     }
   }
 
+  const handleDeleteUtility = async (file: UploadedFile) => {
+    if (!window.confirm(`Delete "${file.name}" and its dashboard?`)) return
+    try {
+      const res = await fetch(`/api/utilities?id=${encodeURIComponent(file.id)}`, { method: "DELETE" })
+      if (res.ok) {
+        setUploadedFiles((prev) => prev.filter((f) => f.id !== file.id))
+      }
+    } catch (error) {
+      console.error("Error deleting utility:", error)
+    }
+  }
+
   const deploySpecificVersion = async (utilityId: string, versionId: string) => {
     try {
-      setDeployingVersions(prev => new Set(prev).add(versionId))
+      setDeployingVersions((prev) => new Set(prev).add(versionId))
 
-      // Check if this is the main version (v1) by checking if versionId equals utilityId
-      const isMainVersion = versionId === utilityId
-
-      let response
-      if (isMainVersion) {
-        // For main version (v1), deploy using the main utility code
-        const utility = uploadedFiles.find(f => f.id === utilityId)
-        if (!utility || !utility.generatedCode) {
-          throw new Error("No code found for main version")
-        }
-
-        response = await fetch("/api/generate-dashboard", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            utilityId: utilityId,
-            fileName: utility.name,
-            generatedCode: utility.generatedCode,
-            isRedeployment: true,
-          }),
-        })
-      } else {
-        // For additional versions (v2+), get the version data first
-        const versionData = versions.find(v => v.id === versionId)
-        const utility = uploadedFiles.find(f => f.id === utilityId)
-
-        if (!versionData || !utility) {
-          throw new Error("Version or utility data not found")
-        }
-
-        response = await fetch("/api/ai-chat/utilities", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "deploy_version",
-            utility_id: utilityId,
-            version_id: versionId,
-            versionData: versionData,
-            utilityData: { file_name: utility.name }
-          }),
-        })
+      const utility = uploadedFiles.find((f) => f.id === utilityId)
+      const versionData = versions.find((v) => v.id === versionId)
+      if (!utility || !versionData) {
+        throw new Error("Version or utility data not found")
       }
+
+      const codeToDeploy = versionData.generated_code || utility.generatedCode
+      if (!codeToDeploy) {
+        throw new Error("No code found for this version")
+      }
+
+      const response = await fetch("/api/generate-dashboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          utilityId,
+          fileName: utility.name,
+          generatedCode: codeToDeploy,
+          isRedeployment: true,
+          versionId,
+        }),
+      })
 
       const result = await response.json()
 
       if (result.success) {
-        // If this is a version deployment (not main), handle database updates
-        if (!isMainVersion && result.dashboardUrl) {
-          // Calculate expiration time (1 hour from now)
-          const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
-
-          // Update database with client-side authentication
-          // Mark all versions as not deployed first
-          await supabase
-            .from("utility_versions")
-            .update({
-              is_deployed: false,
-              dashboard_url: null,
-              sandbox_id: null,
-              dashboard_expires_at: null,
-            })
-            .eq("utility_id", utilityId)
-
-          // Mark this specific version as deployed
-          await supabase
-            .from("utility_versions")
-            .update({
-              is_deployed: true,
-              dashboard_url: result.dashboardUrl,
-              sandbox_id: result.sandboxId,
-              deployed_at: new Date().toISOString(),
-              dashboard_expires_at: expiresAt,
-            })
-            .eq("id", versionId)
-
-          // Also update the main utilities table
-          await supabase
-            .from("utilities")
-            .update({
-              status: "ready",
-              dashboard_url: result.dashboardUrl,
-              sandbox_id: result.sandboxId,
-              dashboard_expires_at: expiresAt,
-              error_message: null,
-            })
-            .eq("id", utilityId)
-        }
-
         await loadExistingUtilities()
-        // Reload version history to update deployment status
         await loadVersionHistory(utilityId)
 
         if (result.dashboardUrl) {
-          const utility = uploadedFiles.find((f) => f.id === utilityId)
-          if (utility) {
-            // Ensure the URL is properly formatted before setting state
-            let cleanUrl = result.dashboardUrl
-            if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-              cleanUrl = `https://${cleanUrl}`
-            }
-            setDashboardUrl(cleanUrl)
-            setDashboardFileName(utility.name)
-          }
+          setDashboardUrl(normalizeDashboardUrl(result.dashboardUrl))
+          setDashboardFileName(utility.name)
         }
       } else {
         console.error("Error deploying version:", result.error)
@@ -709,7 +621,7 @@ export function UtilitiesScreen() {
       console.error("Error deploying version:", error)
       alert("Failed to deploy version. Please try again.")
     } finally {
-      setDeployingVersions(prev => {
+      setDeployingVersions((prev) => {
         const newSet = new Set(prev)
         newSet.delete(versionId)
         return newSet
@@ -917,15 +829,28 @@ export function UtilitiesScreen() {
                           {file.size} • {file.uploadedAt}
                         </p>
                       </div>
-                      {file.status === "ready" && (
-                        <Badge className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">Ready</Badge>
-                      )}
-                      {file.status === "error" && (
-                        <Badge className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded-full">Error</Badge>
-                      )}
-                      {file.status === "expired" && (
-                        <Badge className="bg-gray-100 text-gray-800 text-xs px-2 py-1 rounded-full">Expired</Badge>
-                      )}
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {file.status === "ready" && (
+                          <Badge className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">Ready</Badge>
+                        )}
+                        {file.status === "error" && (
+                          <Badge className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded-full">Error</Badge>
+                        )}
+                        {file.status === "expired" && (
+                          <Badge className="bg-gray-100 text-gray-800 text-xs px-2 py-1 rounded-full">Expired</Badge>
+                        )}
+                        {file.status !== "generating-dashboard" && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleDeleteUtility(file)}
+                            title="Delete dataset"
+                            className="h-7 w-7 text-gray-400 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
 
                     {file.status === "ready" && (
@@ -937,16 +862,16 @@ export function UtilitiesScreen() {
                               <p className="text-sm lg:text-base xl:text-lg font-medium text-green-900">{file.charts} charts generated</p>
                               <p className="text-xs lg:text-sm xl:text-base text-green-700">AI analysis complete</p>
                             </div>
-                            {file.hasVersions && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => loadVersionHistory(file.id)}
-                                className="text-xs text-green-700 hover:text-green-900 hover:bg-green-100"
-                              >
-                                v{file.currentVersion} ({file.totalVersions} versions)
-                              </Button>
-                            )}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => loadVersionHistory(file.id)}
+                              title="View version history"
+                              className="text-xs text-green-700 hover:text-green-900 hover:bg-green-100 gap-1"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                              History
+                            </Button>
                           </div>
                         </div>
 
@@ -1187,11 +1112,15 @@ export function UtilitiesScreen() {
                             <Button
                               size="sm"
                               onClick={() => {
-                                let cleanUrl = version.dashboard_url
-                                if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-                                  cleanUrl = `https://${cleanUrl}`
+                                const url = normalizeDashboardUrl(version.dashboard_url)
+                                if (url.startsWith("/")) {
+                                  const file = uploadedFiles.find((f) => f.id === showVersionHistory)
+                                  setDashboardUrl(url)
+                                  setDashboardFileName(file?.name || "Dashboard")
+                                  setShowVersionHistory(null)
+                                } else {
+                                  window.open(url, "_blank")
                                 }
-                                window.open(cleanUrl, "_blank")
                               }}
                               className="bg-green-600 hover:bg-green-700 text-white"
                             >
@@ -1214,8 +1143,13 @@ export function UtilitiesScreen() {
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={!version.generated_code}
                         onClick={() => {
-                          console.log("Show code for version:", version.version_number)
+                          setCopiedVersionCode(false)
+                          setViewingVersionCode({
+                            versionNumber: version.version_number,
+                            code: version.generated_code || "No source code stored for this version.",
+                          })
                         }}
                       >
                         View Code
@@ -1225,6 +1159,36 @@ export function UtilitiesScreen() {
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {viewingVersionCode && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-xl border">
+            <div className="p-4 border-b bg-gray-50 flex items-center justify-between">
+              <h3 className="font-semibold text-gray-900">Version {viewingVersionCode.versionNumber} Source Code</h3>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(viewingVersionCode.code)
+                    setCopiedVersionCode(true)
+                    setTimeout(() => setCopiedVersionCode(false), 2000)
+                  }}
+                >
+                  {copiedVersionCode ? <Check className="w-4 h-4 mr-1 text-green-600" /> : <Copy className="w-4 h-4 mr-1" />}
+                  {copiedVersionCode ? "Copied" : "Copy"}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setViewingVersionCode(null)}>
+                  ✕
+                </Button>
+              </div>
+            </div>
+            <pre className="p-4 overflow-auto text-xs bg-slate-950 text-slate-100 flex-1 font-mono whitespace-pre-wrap break-words">
+              {viewingVersionCode.code}
+            </pre>
           </div>
         </div>
       )}
