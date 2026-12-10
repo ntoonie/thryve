@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { NextRequest } from "next/server"
+
+vi.mock("@supabase/supabase-js", async () => {
+  const { supabaseMock } = await import("../helpers/supabase-mock")
+  return { createClient: () => supabaseMock.client }
+})
+
+import { supabaseMock } from "../helpers/supabase-mock"
+import { GET, POST } from "@/app/api/workspaces/route"
+
+function postReq(body: unknown, token?: string) {
+  return new NextRequest("http://localhost/api/workspaces", {
+    method: "POST",
+    headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    body: JSON.stringify(body),
+  })
+}
+
+beforeEach(() => {
+  supabaseMock.reset()
+  vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.supabase.co")
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-role")
+  supabaseMock.setStorageDownload(async () => ({ data: null, error: { message: "Not found" } }))
+})
+
+describe("/api/workspaces", () => {
+  it("requires a team name on createTeam", async () => {
+    const res = await POST(postReq({ action: "createTeam", name: "  " }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "Team name is required" })
+  })
+
+  it("creates a workspace using core schema columns and generates inviteCode & color", async () => {
+    supabaseMock.setUser({ id: "user-1", email: "john@example.com", user_metadata: { first_name: "John" } })
+    supabaseMock.onTable("teams", (ctx) => ({
+      data: {
+        id: "12345678-aaaa-bbbb-cccc-1234567890ab",
+        name: ctx.payload.name,
+        description: ctx.payload.description,
+        created_by: ctx.payload.created_by,
+      },
+      error: null,
+    }))
+    supabaseMock.onTable("team_members", () => ({ data: { id: "mem-1" }, error: null }))
+
+    const res = await POST(postReq({ action: "createTeam", name: "Testing", description: "asassas" }, "tok"))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.success).toBe(true)
+    expect(body.team).toMatchObject({
+      name: "Testing",
+      description: "asassas",
+      inviteCode: "123456",
+      member_count: 1,
+    })
+
+    const insertQuery = supabaseMock.findQuery((q) => q.table === "teams" && q.action === "insert")
+    expect(Object.keys(insertQuery?.payload).sort()).toEqual(["created_by", "description", "name"])
+  })
+
+  it("loads team details bundle including announcements, projects, members, and messages", async () => {
+    supabaseMock.onTable("team_announcements", () => ({
+      data: [{ id: "a1", team_id: "t1", title: "Launch", content: "Ship it", created_at: "2026-12-10T01:00:00Z" }],
+      error: null,
+    }))
+    supabaseMock.onTable("team_projects", () => ({
+      data: [{ id: "p1", team_id: "t1", title: "Dashboard", description: "Analytics", status: "active", created_at: "2026-12-10T01:00:00Z" }],
+      error: null,
+    }))
+    supabaseMock.onTable("team_members", () => ({
+      data: [{ id: "m1", team_id: "t1", user_id: null, role: "Team Lead" }],
+      error: null,
+    }))
+    supabaseMock.onTable("team_chat_messages", () => ({
+      data: [{ id: "c1", team_id: "t1", user_id: null, message: "Hello team", created_at: "2026-12-10T01:00:00Z" }],
+      error: null,
+    }))
+
+    const res = await GET(new NextRequest("http://localhost/api/workspaces?teamId=t1"))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.announcements[0].description).toBe("Ship it")
+    expect(data.projects[0].title).toBe("Dashboard")
+    expect(data.messages[0].message).toBe("Hello team")
+  })
+
+  it("returns 404 when joining with an unknown invite code", async () => {
+    supabaseMock.onTable("teams", () => ({ data: [], error: null }))
+    const res = await POST(postReq({ action: "joinTeam", teamCode: "ZZZZZZ" }))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: "Invalid team code" })
+  })
+})

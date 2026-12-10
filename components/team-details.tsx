@@ -87,15 +87,24 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     }
   }, [chatMessages, showChatSheet])
 
+  const getAuthHeaders = async (): Promise<Record<string, string>> => {
+    try {
+      const supabaseClient = createClient()
+      const {
+        data: { session },
+      } = await supabaseClient.auth.getSession()
+      if (session?.access_token) {
+        return { Authorization: `Bearer ${session.access_token}` }
+      }
+    } catch {
+      // Guest fallback
+    }
+    return {}
+  }
+
   const setupRealtimeSubscription = async () => {
     try {
-      console.log("[TeamDetails] Setting up real-time subscription for team chat and announcements")
-      console.log("[TeamDetails] Team ID:", team.id)
-
       const supabaseClient = createClient()
-
-      console.log("[TeamDetails] Testing WebSocket connection...")
-
       const channel = supabaseClient
         .channel(`team-realtime-${team.id}`)
         .on(
@@ -106,96 +115,8 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
             table: "team_chat_messages",
           },
           async (payload) => {
-            console.log("[TeamDetails] REAL-TIME MESSAGE RECEIVED (NO FILTER):", payload)
-            console.log("[TeamDetails] Message content:", payload.new)
-
-            if (payload.new.team_id !== team.id) {
-              console.log("[TeamDetails] Message is for different team, ignoring")
-              return
-            }
-
-            const {
-              data: { user },
-            } = await supabaseClient.auth.getUser()
-
-            const { data: newMessage } = await supabaseClient
-              .from("team_chat_messages")
-              .select(`
-                *,
-                profiles:user_id (
-                  first_name,
-                  last_name
-                )
-              `)
-              .eq("id", payload.new.id)
-              .single()
-
-            console.log("[TeamDetails] Fetched complete message:", newMessage)
-
-            if (newMessage) {
-              console.log("[TeamDetails] Processing new real-time message...")
-              const formattedMessage = {
-                id: newMessage.id,
-                user: newMessage.profiles
-                  ? `${newMessage.profiles.first_name || ""} ${newMessage.profiles.last_name || ""}`.trim() ||
-                    "Unknown User"
-                  : "Unknown User",
-                message: newMessage.message,
-                timestamp: new Date(newMessage.created_at).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-                isUser: newMessage.user_id === user?.id,
-                created_at: newMessage.created_at,
-              }
-
-              console.log("[TeamDetails] Formatted message:", formattedMessage)
-
-              setChatMessages((prev) => {
-                console.log("[TeamDetails] Current messages count:", prev.length)
-
-                const withoutTempMessages = prev.filter((msg) => {
-                  if (
-                    msg.id.startsWith("temp-") &&
-                    msg.message === formattedMessage.message &&
-                    msg.isUser === formattedMessage.isUser
-                  ) {
-                    console.log("[TeamDetails] Removing temp message:", msg.id)
-                    return false // Remove temp message
-                  }
-                  return true
-                })
-
-                if (withoutTempMessages.some((msg) => msg.id === formattedMessage.id)) {
-                  console.log("[TeamDetails] Message already exists, skipping duplicate")
-                  return withoutTempMessages
-                }
-
-                const newMessages = [...withoutTempMessages, formattedMessage].sort(
-                  (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
-                )
-
-                console.log("[TeamDetails] Added new message! Total messages:", newMessages.length)
-
-                fetch("/api/debug", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    type: "UI_STATE_UPDATED",
-                    data: {
-                      teamId: team.id,
-                      totalMessages: newMessages.length,
-                      latestMessage: formattedMessage,
-                      allMessageIds: newMessages.map((m) => ({ id: m.id, message: m.message.substring(0, 20) })),
-                    },
-                  }),
-                }).catch((e) => console.log("Debug log failed:", e))
-
-                return newMessages
-              })
-            } else {
-              console.log("[TeamDetails] Failed to fetch complete message data")
-            }
+            if (payload.new.team_id !== team.id) return
+            await fetchTeamData(true)
           },
         )
         .on(
@@ -206,61 +127,12 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
             table: "team_announcements",
             filter: `team_id=eq.${team.id}`,
           },
-          async (payload) => {
-            console.log("[TeamDetails] Real-time announcement received:", payload)
-
-            const { data: newAnnouncement } = await supabaseClient
-              .from("team_announcements")
-              .select(`
-                *,
-                profiles:user_id (
-                  first_name,
-                  last_name
-                )
-              `)
-              .eq("id", payload.new.id)
-              .single()
-
-            if (newAnnouncement) {
-              const formattedAnnouncement = {
-                ...newAnnouncement,
-                user: {
-                  name: newAnnouncement.profiles
-                    ? `${newAnnouncement.profiles.first_name || ""} ${newAnnouncement.profiles.last_name || ""}`.trim() ||
-                      newAnnouncement.profiles.first_name ||
-                      "Unknown User"
-                    : "Unknown User",
-                  avatar: newAnnouncement.profiles?.first_name?.charAt(0).toUpperCase() || "U",
-                },
-                timestamp: new Date(newAnnouncement.created_at).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-              }
-
-              setAnnouncements((prev) => {
-                if (prev.some((ann) => ann.id === formattedAnnouncement.id)) {
-                  return prev
-                }
-                return [formattedAnnouncement, ...prev].sort(
-                  (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-                )
-              })
-            }
+          async () => {
+            await fetchTeamData(true)
           },
         )
-        .subscribe((status, err) => {
-          console.log("[TeamDetails] Real-time subscription status:", status)
-          if (err) {
-            console.error("[TeamDetails] Real-time subscription error:", err)
-          }
+        .subscribe((status) => {
           setIsLive(status === "SUBSCRIBED")
-
-          if (status === "SUBSCRIBED") {
-            console.log("[TeamDetails] Real-time subscription is ACTIVE - chat should work live!")
-          } else {
-            console.log("[TeamDetails] Real-time subscription status:", status)
-          }
         })
 
       subscriptionRef.current = channel
@@ -270,138 +142,34 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     }
   }
 
-  const fetchTeamData = async () => {
-    setLoading(true)
+  const fetchTeamData = async (silent = false) => {
+    if (!silent) setLoading(true)
     try {
-      console.log("[TeamDetails] Fetching team data using client-side approach")
-
-      const supabaseClient = createClient()
-
-      const { data: announcementsData } = await supabaseClient
-        .from("team_announcements")
-        .select(`
-          *,
-          profiles:user_id (
-            first_name,
-            last_name
-          )
-        `)
-        .eq("team_id", team.id)
-        .order("created_at", { ascending: false })
-
-      if (announcementsData) {
-        const formattedAnnouncements = announcementsData.map((announcement: any) => ({
-          ...announcement,
-          user: {
-            name: announcement.profiles
-              ? `${announcement.profiles.first_name || ""} ${announcement.profiles.last_name || ""}`.trim() ||
-                announcement.profiles.first_name ||
-                "Unknown User"
-              : "Unknown User",
-            avatar: announcement.profiles?.first_name?.charAt(0).toUpperCase() || "U",
-          },
-          timestamp: new Date(announcement.created_at).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-        }))
-        setAnnouncements(formattedAnnouncements)
+      const headers = await getAuthHeaders()
+      const res = await fetch(`/api/workspaces?teamId=${encodeURIComponent(team.id)}`, {
+        headers,
+        cache: "no-store",
+      })
+      if (!res.ok) return
+      const data = await res.json()
+      if (Array.isArray(data.announcements)) setAnnouncements(data.announcements)
+      if (Array.isArray(data.projects)) {
+        setAllProjects(data.projects)
+        setPinnedProjects(data.projects.filter((p: any) => p.is_pinned))
       }
-
-      const { data: projectsData } = await supabaseClient
-        .from("team_projects")
-        .select("*")
-        .eq("team_id", team.id)
-        .order("created_at", { ascending: false })
-
-      if (projectsData) {
-        setAllProjects(projectsData)
-        setPinnedProjects(projectsData.filter((p) => p.is_pinned))
-      }
-
-      const { data: membersData } = await supabaseClient
-        .from("team_members")
-        .select(`
-          *,
-          profiles:user_id (
-            first_name,
-            last_name
-          )
-        `)
-        .eq("team_id", team.id)
-        .eq("is_active", true)
-
-      if (membersData) {
-        const formattedMembers = membersData.map((member: any) => ({
-          id: member.id,
-          name: member.profiles
-            ? `${member.profiles.first_name || ""} ${member.profiles.last_name || ""}`.trim() ||
-              member.profiles.first_name ||
-              "Team Member"
-            : "Team Member",
-          role: member.role,
-          avatar: member.avatar || member.profiles?.first_name?.charAt(0).toUpperCase() || "U",
-          user_id: member.user_id,
-        }))
-        setMembers(formattedMembers)
-      }
-
-      await fetchMessages()
+      if (Array.isArray(data.members)) setMembers(data.members)
+      if (Array.isArray(data.messages)) setChatMessages(data.messages)
     } catch (error) {
       console.error("Error fetching team data:", error)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   const fetchMessages = async () => {
-    if (chatMessages.length > 0 && isLive) {
-      console.log("[TeamDetails] Skipping message fetch - real-time is active and messages already loaded")
-      return
-    }
-
     setMessagesLoading(true)
     try {
-      console.log("[TeamDetails] Fetching messages using client-side approach")
-
-      const supabaseClient = createClient()
-
-      const { data: messagesData } = await supabaseClient
-        .from("team_chat_messages")
-        .select(`
-          *,
-          profiles:user_id (
-            first_name,
-            last_name
-          )
-        `)
-        .eq("team_id", team.id)
-        .order("created_at", { ascending: true })
-        .limit(50)
-
-      if (messagesData) {
-        const {
-          data: { user },
-        } = await supabaseClient.auth.getUser()
-
-        const formattedMessages = messagesData.map((message: any) => ({
-          id: message.id,
-          user: message.profiles
-            ? `${message.profiles.first_name || ""} ${message.profiles.last_name || ""}`.trim() || "Unknown User"
-            : "Unknown User",
-          message: message.message,
-          timestamp: new Date(message.created_at).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-          isUser: message.user_id === user?.id,
-          created_at: message.created_at,
-        }))
-
-        setChatMessages(formattedMessages)
-      }
-    } catch (error) {
-      console.error("Error fetching messages:", error)
+      await fetchTeamData(true)
     } finally {
       setMessagesLoading(false)
     }
@@ -424,47 +192,23 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     setChatMessage("")
 
     try {
-      console.log("[TeamDetails] Sending message using client-side approach")
-
-      const supabaseClient = createClient()
-      const {
-        data: { user },
-      } = await supabaseClient.auth.getUser()
-
-      if (!user) {
-        throw new Error("Not authenticated")
-      }
-
-      const { data, error } = await supabaseClient
-        .from("team_chat_messages")
-        .insert({
-          team_id: team.id,
-          user_id: user.id,
-          message: messageToSend,
-        })
-        .select()
-
-      if (error) {
-        throw error
-      }
-
-      console.log("Message sent successfully:", data)
-      console.log("Real-time should pick this up for team:", team.id)
-
-      fetch("/api/debug", {
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({
-          type: "MESSAGE_SENT_TO_DB",
-          data: {
-            teamId: team.id,
-            messageId: data?.[0]?.id,
-            message: messageToSend,
-            userId: user.id,
-            timestamp: new Date().toISOString(),
-          },
+          action: "sendMessage",
+          teamId: team.id,
+          message: messageToSend,
         }),
-      }).catch((e) => console.log("Debug log failed:", e))
+      })
+
+      const data = await res.json()
+      if (!res.ok || !data.success || !data.message) {
+        throw new Error(data.error || "Failed to send message")
+      }
+
+      setChatMessages((prev) => prev.map((m) => (m.id === tempMessage.id ? data.message : m)))
     } catch (error) {
       console.error("Error sending message:", error)
       setChatMessages((prev) => prev.filter((msg) => msg.id !== tempMessage.id))
@@ -476,57 +220,24 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     if (!newAnnouncementTitle.trim() || !newAnnouncementDescription.trim()) return
 
     try {
-      console.log("[TeamDetails] Adding announcement using client-side approach")
-
-      const supabaseClient = createClient()
-      const {
-        data: { user },
-      } = await supabaseClient.auth.getUser()
-
-      if (!user) {
-        throw new Error("Not authenticated")
-      }
-
-      const { data, error } = await supabaseClient
-        .from("team_announcements")
-        .insert({
-          team_id: team.id,
-          user_id: user.id,
-          title: newAnnouncementTitle,
-          description: newAnnouncementDescription,
-        })
-        .select(`
-          *,
-          profiles:user_id (
-            first_name,
-            last_name
-          )
-        `)
-        .single()
-
-      if (error) {
-        throw error
-      }
-
-      const formattedAnnouncement = {
-        ...data,
-        user: {
-          name: data.profiles
-            ? `${data.profiles.first_name || ""} ${data.profiles.last_name || ""}`.trim() ||
-              data.profiles.first_name ||
-              "Unknown User"
-            : "Unknown User",
-          avatar: data.profiles?.first_name?.charAt(0).toUpperCase() || "U",
-        },
-        timestamp: new Date(data.created_at).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "addAnnouncement",
+          teamId: team.id,
+          title: newAnnouncementTitle.trim(),
+          description: newAnnouncementDescription.trim(),
         }),
+      })
+
+      const data = await res.json()
+      if (!res.ok || !data.success || !data.announcement) {
+        throw new Error(data.error || "Failed to add announcement")
       }
 
-      setAnnouncements((prev) => [formattedAnnouncement, ...prev])
-
-      console.log("[TeamDetails] Announcement added and UI updated immediately")
+      setAnnouncements((prev) => [data.announcement, ...prev])
       setNewAnnouncementTitle("")
       setNewAnnouncementDescription("")
       setShowAddAnnouncement(false)
@@ -540,40 +251,27 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
 
     try {
       setLoading(true)
-      console.log("[TeamDetails] Creating project using client-side approach")
-
-      const supabaseClient = createClient()
-      const {
-        data: { user },
-      } = await supabaseClient.auth.getUser()
-
-      if (!user) {
-        throw new Error("Not authenticated")
-      }
-
-      const { data, error } = await supabaseClient
-        .from("team_projects")
-        .insert({
-          team_id: team.id,
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "createProject",
+          teamId: team.id,
           title: newProject.title.trim(),
-          issue: newProject.issue.trim() || null,
-          reason: newProject.reason.trim() || null,
+          issue: newProject.issue.trim(),
+          reason: newProject.reason.trim(),
           category: newProject.category || "General",
           priority: newProject.priority || "Medium",
-          url: newProject.url.trim() || null,
-          is_pinned: false,
-          created_by: user.id,
-        })
-        .select()
-        .single()
+          url: newProject.url.trim(),
+        }),
+      })
 
-      if (error) {
-        throw error
+      const data = await res.json()
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to create project")
       }
 
-      console.log("[TeamDetails] Project created successfully:", data)
-
-      // Reset form and close modal
       setNewProject({
         title: "",
         issue: "",
@@ -583,9 +281,7 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
         url: "",
       })
       setShowCreateProject(false)
-
-      // Refresh team data to show new project
-      await fetchTeamData()
+      await fetchTeamData(true)
     } catch (error) {
       console.error("Error creating project:", error)
     } finally {
@@ -610,20 +306,26 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
     if (!editProject.id || !editProject.title.trim()) return
     try {
       setLoading(true)
-      const supabaseClient = createClient()
-      await supabaseClient
-        .from("team_projects")
-        .update({
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "updateProject",
+          teamId: team.id,
+          projectId: editProject.id,
           title: editProject.title.trim(),
-          issue: editProject.issue.trim() || null,
-          reason: editProject.reason.trim() || null,
+          issue: editProject.issue.trim(),
+          reason: editProject.reason.trim(),
           category: editProject.category,
           priority: editProject.priority,
-          url: editProject.url.trim() || null,
-        })
-        .eq("id", editProject.id)
-      await fetchTeamData()
-      setShowEditProject(false)
+          url: editProject.url.trim(),
+        }),
+      })
+      if (res.ok) {
+        await fetchTeamData(true)
+        setShowEditProject(false)
+      }
     } catch (e) {
       console.error("Error updating project", e)
     } finally {
@@ -633,29 +335,20 @@ export function TeamDetails({ team, onBack }: TeamDetailsProps) {
 
   const handleTogglePin = async (projectId: string, currentPinStatus: boolean) => {
     try {
-      const supabaseClient = createClient()
-
-      const { data, error } = await supabaseClient
-        .from("team_projects")
-        .update({ is_pinned: !currentPinStatus })
-        .eq("id", projectId)
-        .eq("team_id", team.id)
-        .select()
-        .single()
-
-      if (error) {
-        throw error
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          action: "togglePin",
+          teamId: team.id,
+          projectId,
+          currentPinStatus,
+        }),
+      })
+      if (res.ok) {
+        await fetchTeamData(true)
       }
-
-      if (!currentPinStatus) {
-        await supabaseClient
-          .from("team_projects")
-          .update({ is_pinned: false })
-          .eq("team_id", team.id)
-          .neq("id", projectId)
-      }
-
-      await fetchTeamData()
     } catch (error) {
       console.error("Error toggling pin status:", error)
     }

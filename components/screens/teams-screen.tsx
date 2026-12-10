@@ -22,171 +22,28 @@ export function TeamsScreen() {
 
   const [teams, setTeams] = useState<any[]>([])
 
-  // Client-side database functions (like trends approach)
+  const getAuthHeaders = async (): Promise<Record<string, string>> => {
+    try {
+      const supabase = createClient()
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+      if (session?.access_token) {
+        return { Authorization: `Bearer ${session.access_token}` }
+      }
+    } catch {
+      // Guest fallback
+    }
+    return {}
+  }
+
   const fetchTeamsFromSupabase = async () => {
     try {
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] =================================",
-          data: {}
-        })
-      })
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] FETCHING USER TEAMS",
-          data: {}
-        })
-      })
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] =================================",
-          data: {}
-        })
-      })
-
-      const supabase = createClient()
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] Getting authenticated user...",
-          data: {}
-        })
-      })
-
-      const { data: { user }, error: authError } = await supabase.auth.getUser()
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] Auth result:",
-          data: {
-            hasUser: !!user,
-            userId: user?.id,
-            userEmail: user?.email,
-            authError: authError?.message,
-            authErrorCode: authError?.code
-          }
-        })
-      })
-      
-      if (authError || !user) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-FETCH] No authenticated user found:",
-            data: {
-              authError: authError?.message
-            }
-          })
-        })
-        console.log("[Teams-Screen] No authenticated user found")
-        return []
-      }
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] Querying team memberships...",
-          data: {
-            userId: user.id
-          }
-        })
-      })
-
-      const { data: userTeamMemberships, error: membershipError } = await supabase
-        .from("team_members")
-        .select("team_id, role, avatar")
-        .eq("user_id", user.id)
-        .eq("is_active", true)
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] Membership query result:",
-          data: {
-            hasMemberships: !!userTeamMemberships,
-            membershipCount: userTeamMemberships?.length || 0,
-            membershipError: membershipError?.message,
-            membershipErrorCode: membershipError?.code
-          }
-        })
-      })
-
-      if (membershipError || !userTeamMemberships?.length) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-FETCH] No team memberships found:",
-            data: {
-              membershipError: membershipError?.message,
-              membershipCount: userTeamMemberships?.length || 0
-            }
-          })
-        })
-        return []
-      }
-
-      const teamIds = userTeamMemberships.map((m) => m.team_id)
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-FETCH] Querying teams by IDs...",
-          data: {
-            teamIds: teamIds
-          }
-        })
-      })
-
-      const { data: teams, error: teamsError } = await supabase
-        .from("teams")
-        .select("*")
-        .in("id", teamIds)
-
-      if (teamsError) {
-        console.error("Error fetching teams:", teamsError)
-        return []
-      }
-
-      const { data: allMembers, error: membersError } = await supabase
-        .from("team_members")
-        .select("team_id, avatar, user_id")
-        .in("team_id", teamIds)
-        .eq("is_active", true)
-
-      const formattedTeams = teams?.map((team) => {
-        const teamMembers = allMembers?.filter((m) => m.team_id === team.id) || []
-        const memberAvatars = teamMembers.slice(0, 3).map((member) => member.avatar || "U")
-
-        return {
-          id: team.id,
-          name: team.name,
-          description: team.description,
-          tag: team.tag,
-          color: team.color,
-          inviteCode: team.invite_code,
-          memberAvatars: memberAvatars,
-          member_count: teamMembers.length,
-        }
-      }) || []
-
-      return formattedTeams
+      const headers = await getAuthHeaders()
+      const res = await fetch("/api/workspaces", { headers, cache: "no-store" })
+      if (!res.ok) return []
+      const data = await res.json()
+      return Array.isArray(data.teams) ? data.teams : []
     } catch (error) {
       console.error("[Teams-Screen] Error fetching teams:", error)
       return []
@@ -194,366 +51,38 @@ export function TeamsScreen() {
   }
 
   const createTeamInSupabase = async (name: string, description: string) => {
-    try {
-      const supabase = createClient()
-      const { data: { user }, error: authError } = await supabase.auth.getUser()
-      
-      if (authError || !user) {
-        throw new Error("Not authenticated")
-      }
-
-      const { data: inviteCode } = await supabase.rpc("generate_team_invite_code")
-
-      const gradients = [
-        "bg-gradient-to-br from-red-500 to-red-600",
-        "bg-gradient-to-br from-purple-500 to-purple-600",
-        "bg-gradient-to-br from-cyan-500 to-cyan-600",
-        "bg-gradient-to-br from-orange-500 to-orange-600",
-        "bg-gradient-to-br from-green-500 to-green-600",
-      ]
-
-      const { data: team, error: teamError } = await supabase
-        .from("teams")
-        .insert({
-          name: name.trim(),
-          description: description?.trim() || "Team Description",
-          color: gradients[Math.floor(Math.random() * gradients.length)],
-          invite_code: inviteCode,
-          created_by: user.id,
-        })
-        .select()
-        .single()
-
-      if (teamError) {
-        throw new Error("Failed to create team")
-      }
-
-      const { error: memberError } = await supabase.from("team_members").insert({
-        team_id: team.id,
-        user_id: user.id,
-        role: "Team Lead",
-        avatar: user.email?.charAt(0).toUpperCase() || "U",
-      })
-
-      if (memberError) {
-        throw new Error("Failed to add team member")
-      }
-
-      return {
-        id: team.id,
-        name: team.name,
-        description: team.description,
-        tag: team.tag,
-        color: team.color,
-        inviteCode: team.invite_code,
-        memberAvatars: [user.email?.charAt(0).toUpperCase() || "U"],
-        member_count: 1,
-      }
-    } catch (error) {
-      console.error("[Teams-Screen] Error creating team:", error)
-      throw error
+    const headers = await getAuthHeaders()
+    const res = await fetch("/api/workspaces", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({
+        action: "createTeam",
+        name: name.trim(),
+        description: description?.trim() || "Workspace Description",
+      }),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.success || !data.team) {
+      throw new Error(data.error || "Failed to create team")
     }
+    return data.team
   }
 
-  const joinTeamInSupabase = async (teamCode: string) => {
-    try {
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] =================================",
-          data: {}
-        })
-      })
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] ATTEMPTING TO JOIN TEAM",
-          data: {}
-        })
-      })
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] =================================",
-          data: {}
-        })
-      })
-
-      const supabase = createClient()
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Getting authenticated user...",
-          data: {
-            teamCode: teamCode.trim().toUpperCase()
-          }
-        })
-      })
-
-      const { data: { user }, error: authError } = await supabase.auth.getUser()
-      
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Auth result:",
-          data: {
-            hasUser: !!user,
-            userId: user?.id,
-            userEmail: user?.email,
-            authError: authError?.message,
-            authErrorCode: authError?.code
-          }
-        })
-      })
-      
-      if (authError || !user) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-JOIN] Authentication failed:",
-            data: {
-              authError: authError?.message,
-              reason: "Cannot join team without authenticated user"
-            }
-          })
-        })
-        throw new Error("Not authenticated")
-      }
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Looking up team by invite code...",
-          data: {
-            teamCode: teamCode.trim().toUpperCase()
-          }
-        })
-      })
-
-      // Find team by invite code
-      const { data: team, error: teamError } = await supabase
-        .from("teams")
-        .select("*")
-        .eq("invite_code", teamCode.trim().toUpperCase())
-        .single()
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Team lookup result:",
-          data: {
-            hasTeam: !!team,
-            teamId: team?.id,
-            teamName: team?.name,
-            teamError: teamError?.message,
-            teamErrorCode: teamError?.code
-          }
-        })
-      })
-
-      if (teamError || !team) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-JOIN] Team lookup failed:",
-            data: {
-              teamCode: teamCode.trim().toUpperCase(),
-              teamError: teamError?.message,
-              reason: "Invalid team code or team not found"
-            }
-          })
-        })
-        throw new Error("Invalid team code")
-      }
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Checking existing membership...",
-          data: {
-            teamId: team.id,
-            userId: user.id
-          }
-        })
-      })
-
-      // Check if user is already a member
-      const { data: existingMember } = await supabase
-        .from("team_members")
-        .select("*")
-        .eq("team_id", team.id)
-        .eq("user_id", user.id)
-        .single()
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Membership check result:",
-          data: {
-            hasExistingMember: !!existingMember,
-            memberId: existingMember?.id,
-            isActive: existingMember?.is_active,
-            role: existingMember?.role
-          }
-        })
-      })
-
-      if (existingMember) {
-        if (existingMember.is_active) {
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[TEAMS-JOIN] Already active member:",
-              data: {
-                memberId: existingMember.id,
-                reason: "User is already an active member of this team"
-              }
-            })
-          })
-          throw new Error("You are already a member of this team")
-        } else {
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[TEAMS-JOIN] Reactivating inactive membership...",
-              data: {
-                memberId: existingMember.id
-              }
-            })
-          })
-          // Reactivate membership
-          const { error: updateError } = await supabase
-            .from("team_members")
-            .update({ is_active: true, joined_at: new Date().toISOString() })
-            .eq("id", existingMember.id)
-
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[TEAMS-JOIN] Reactivation result:",
-              data: {
-                hasUpdateError: !!updateError,
-                updateError: updateError?.message
-              }
-            })
-          })
-
-          if (updateError) {
-            await fetch("/api/debug", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                message: "[TEAMS-JOIN] Reactivation failed:",
-                data: {
-                  updateError: updateError.message
-                }
-              })
-            })
-            throw new Error("Failed to rejoin team")
-          }
-        }
-      } else {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-JOIN] Creating new membership...",
-            data: {
-              teamId: team.id,
-              userId: user.id,
-              userEmail: user.email
-            }
-          })
-        })
-
-        const { error: memberError } = await supabase.from("team_members").insert({
-          team_id: team.id,
-          user_id: user.id,
-          role: "Team Member",
-          avatar: user.email?.charAt(0).toUpperCase() || "U",
-        })
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[TEAMS-JOIN] Membership creation result:",
-            data: {
-              hasMemberError: !!memberError,
-              memberError: memberError?.message,
-              memberErrorCode: memberError?.code
-            }
-          })
-        })
-
-        if (memberError) {
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[TEAMS-JOIN] Membership creation failed:",
-              data: {
-                memberError: memberError.message,
-                memberErrorCode: memberError.code
-              }
-            })
-          })
-          throw new Error("Failed to join team")
-        }
-      }
-
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Successfully joined team:",
-          data: {
-            teamId: team.id,
-            teamName: team.name,
-            teamDescription: team.description
-          }
-        })
-      })
-
-      return {
-        id: team.id,
-        name: team.name,
-        description: team.description,
-        tag: team.tag,
-        color: team.color,
-      }
-    } catch (error) {
-      await fetch("/api/debug", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "[TEAMS-JOIN] Error joining team:",
-          data: {
-            errorMessage: error instanceof Error ? error.message : String(error),
-            errorStack: error instanceof Error ? error.stack : undefined
-          }
-        })
-      })
-      console.error("[Teams-Screen] Error joining team:", error)
-      throw error
+  const joinTeamInSupabase = async (code: string) => {
+    const headers = await getAuthHeaders()
+    const res = await fetch("/api/workspaces", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({
+        action: "joinTeam",
+        teamCode: code.trim().toUpperCase(),
+      }),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.success || !data.team) {
+      throw new Error(data.error || "Failed to join team")
     }
+    return data.team
   }
 
   useEffect(() => {
