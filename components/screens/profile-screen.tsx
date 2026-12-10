@@ -549,6 +549,14 @@ export function ProfileScreen() {
                   <p className="text-xs text-gray-600">
                     Uploaded datasets are sanitized prior to AI dashboard generation.
                   </p>
+                  <div className="flex gap-3 pt-1 text-xs">
+                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#7A1216] underline">
+                      Terms &amp; Conditions
+                    </a>
+                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[#7A1216] underline">
+                      Privacy Policy
+                    </a>
+                  </div>
                 </div>
                 <div className="space-y-2">
                   <p className="font-medium text-gray-900">Password Reset</p>

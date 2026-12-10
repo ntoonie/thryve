@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
+import { readSpreadsheetFileAsCsv } from "@/lib/spreadsheet"
 import { supabase } from "@/lib/supabase"
 
 interface UploadedFile {
@@ -166,14 +167,6 @@ export function UtilitiesScreen() {
     if (!file) return
 
     console.log("[Utilities] Processing file for analysis:", file.name, file.size)
-    const ext = file.name.split(".").pop()?.toLowerCase()
-    if (ext === "xlsx" || ext === "xls") {
-      setUploadError(
-        `"${file.name}" is an Excel (.${ext}) file. Binary spreadsheet parsing is not enabled yet — please export your sheet as .csv and upload it here.`,
-      )
-      return
-    }
-
     setIsUploading(true)
     setUploadError(null)
 
@@ -191,12 +184,7 @@ export function UtilitiesScreen() {
     setUploadedFiles((prev) => [tempFile, ...prev])
 
     try {
-      const csvData = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result as string)
-        reader.onerror = () => reject(new Error("Failed to read file contents"))
-        reader.readAsText(file)
-      })
+      const csvData = await readSpreadsheetFileAsCsv(file)
 
       const {
         data: { session },

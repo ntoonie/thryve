@@ -301,11 +301,21 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
                 className="block cursor-pointer select-none text-zinc-700 text-[12px] sm:text-[13px] leading-tight"
               >
                 I agree the{" "}
-                <a href="#" className="font-semibold text-red-600 underline underline-offset-2">
-                  Terms & Conditions
+                <a
+                  href="/terms"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-red-600 underline underline-offset-2"
+                >
+                  Terms &amp; Conditions
                 </a>{" "}
                 and{" "}
-                <a href="#" className="font-semibold text-red-600 underline underline-offset-2">
+                <a
+                  href="/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-red-600 underline underline-offset-2"
+                >
                   privacy policy
                 </a>
               </Label>
