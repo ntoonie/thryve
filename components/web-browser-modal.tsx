@@ -16,18 +16,7 @@ interface WebBrowserModalProps {
 export function WebBrowserModal({ url, onClose, fileName, fallbackHtml }: WebBrowserModalProps) {
   const [isLoading, setIsLoading] = useState(true)
   const [key, setKey] = useState(0)
-  const [isDesktop, setIsDesktop] = useState(false)
   const [offlineSrcDoc, setOfflineSrcDoc] = useState<string | null>(null)
-
-  useEffect(() => {
-    const checkScreenSize = () => {
-      setIsDesktop(window.innerWidth >= 1024)
-    }
-
-    checkScreenSize()
-    window.addEventListener('resize', checkScreenSize)
-    return () => window.removeEventListener('resize', checkScreenSize)
-  }, [])
 
   // Ensure the URL is valid (preserve local paths starting with /)
   const absoluteUrl =
@@ -79,12 +68,7 @@ export function WebBrowserModal({ url, onClose, fileName, fallbackHtml }: WebBro
   }
 
   return (
-    <div 
-      className="fixed inset-0 bg-white z-50 flex flex-col pt-[env(safe-area-inset-top)]" 
-      style={{ 
-        paddingBottom: isDesktop ? '0px' : 'calc(76px + env(safe-area-inset-bottom) * 0.45)' 
-      }}
-    >
+    <div className="fixed inset-0 bg-white z-[60] flex flex-col pt-[env(safe-area-inset-top)]">
       {/* Header with controls */}
       <div className="flex items-center justify-between p-4 bg-white border-b border-gray-200 shadow-sm min-h-[60px]">
         <div className="flex-1 min-w-0 pr-4">

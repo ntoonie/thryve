@@ -30,6 +30,7 @@ export function PwaProvider() {
   const isOnline = useOnlineStatus()
   const wasOfflineRef = useRef(false)
   const warmedRef = useRef(false)
+  const [showOfflineBanner, setShowOfflineBanner] = useState(false)
 
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return
@@ -64,19 +65,27 @@ export function PwaProvider() {
   useEffect(() => {
     if (!isOnline) {
       wasOfflineRef.current = true
-    } else if (wasOfflineRef.current) {
-      wasOfflineRef.current = false
-      toast.success("Back online")
+      setShowOfflineBanner(true)
+      const hideTimer = setTimeout(() => {
+        setShowOfflineBanner(false)
+      }, 5000)
+      return () => clearTimeout(hideTimer)
+    } else {
+      setShowOfflineBanner(false)
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false
+        toast.success("Back online")
+      }
     }
   }, [isOnline])
 
-  if (isOnline) return null
+  if (!showOfflineBanner) return null
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="sticky top-0 z-40 w-full bg-[#7A1216] text-white text-xs font-medium px-3 py-1.5 flex items-center justify-center gap-2 safe-area-top"
+      className="fixed top-0 inset-x-0 z-[55] w-full bg-[#7A1216] text-white text-xs font-medium px-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-1.5 flex items-center justify-center gap-2 shadow-md"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>Offline mode — viewing cached prototypes, dashboards &amp; chats</span>
