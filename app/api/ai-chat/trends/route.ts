@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 import type { NextRequest } from "next/server"
 
 export const maxDuration = 30
@@ -68,6 +69,36 @@ export async function POST(request: NextRequest) {
     }
 
     console.log("Processing action:", action)
+
+    if (action === "create_chat") {
+      const guarded = guardTextInput({
+        value: body.first_message,
+        fieldName: "first_message",
+        maxLength: 5000,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return Response.json({ error: guarded.error }, { status: 400 })
+      body.first_message = guarded.value
+    } else if (action === "send_message") {
+      const guarded = guardTextInput({
+        value: body.message,
+        fieldName: "message",
+        maxLength: 5000,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return Response.json({ error: guarded.error }, { status: 400 })
+      body.message = guarded.value
+    }
+
+    if (typeof body.context_type === "string") {
+      body.context_type = sanitizeString(body.context_type, { maxLength: 5000 })
+    }
+    if (typeof body.context_id === "string") {
+      body.context_id = sanitizeString(body.context_id, { maxLength: 5000 })
+    }
+    if (typeof body.conversation_id === "string") {
+      body.conversation_id = sanitizeString(body.conversation_id, { maxLength: 5000 })
+    }
 
     if (action === "create_chat") {
       return await createChat(supabase, user.id, body as CreateChatRequest)
@@ -328,7 +359,7 @@ Use this context to provide relevant insights about this prototype and its devel
         for (const message of conversationHistory) {
           contents.push({
             role: message.message_type === "user" ? "user" : "model",
-            parts: [{ text: message.content }],
+            parts: [{ text: sanitizeString(message.content, { maxLength: 5000 }) }],
           })
         }
 
@@ -574,7 +605,7 @@ The current discussion is about the "${contextInfo.title}" prototype. Use this c
     for (const message of conversationHistory) {
       contents.push({
         role: message.message_type === "user" ? "user" : "model",
-        parts: [{ text: message.content }],
+        parts: [{ text: sanitizeString(message.content, { maxLength: 5000 }) }],
       })
     }
 

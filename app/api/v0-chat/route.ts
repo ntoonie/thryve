@@ -41,6 +41,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Rate limit exceeded", retryInMs: rl.resetIn }, { status: 429 })
     }
 
+    // Reject over-limit messages before sanitization truncates them.
+    if (["sendMessage", "createProject", "updateProject"].includes(action)) {
+      const lengthGuard = guardTextInput({
+        value: rawBody.message,
+        fieldName: "message",
+        maxLength: 5000,
+        allowEmpty: true,
+        detectInjection: false,
+        rejectOverLimit: true,
+      })
+      if (!lengthGuard.ok) return NextResponse.json({ error: lengthGuard.error }, { status: 400 })
+    }
+
     // Sanitize & detect injection on string fields
     const { data: body, issues } = sanitizeAndDetect(rawBody as any, ["message", "projectName"])
     if (Object.values(issues).some((list) => list.some((i) => i.startsWith("injection:")))) {
@@ -51,7 +64,7 @@ export async function POST(request: NextRequest) {
 
     // Guard message text for actions that require it
     if (["sendMessage", "createProject", "updateProject"].includes(action)) {
-      const guarded = guardTextInput({ value: message, fieldName: "message", maxLength: 8000 })
+      const guarded = guardTextInput({ value: message, fieldName: "message", maxLength: 5000 })
       if (!guarded.ok) return NextResponse.json({ error: guarded.error }, { status: 400 })
       body.message = guarded.value
     }

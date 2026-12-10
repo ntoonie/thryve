@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createClient as createSupabaseClient } from "@supabase/supabase-js"
 import { generateInteractivePrototypeUI } from "@/lib/gemini"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -19,6 +20,38 @@ export async function POST(request: NextRequest) {
     if (!prompt) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 })
     }
+
+    const guardedPrompt = guardTextInput({
+      value: prompt,
+      fieldName: "prompt",
+      maxLength: 5000,
+      rejectOverLimit: true,
+    })
+    if (!guardedPrompt.ok) return NextResponse.json({ error: guardedPrompt.error }, { status: 400 })
+    prompt = guardedPrompt.value
+
+    const guardedTitle = guardTextInput({
+      value: title,
+      fieldName: "title",
+      maxLength: 5000,
+      allowEmpty: true,
+    })
+    if (!guardedTitle.ok) return NextResponse.json({ error: guardedTitle.error }, { status: 400 })
+    title = guardedTitle.value
+
+    const guardedDescription = guardTextInput({
+      value: description,
+      fieldName: "description",
+      maxLength: 5000,
+      allowEmpty: true,
+    })
+    if (!guardedDescription.ok) return NextResponse.json({ error: guardedDescription.error }, { status: 400 })
+    description = guardedDescription.value
+
+    if (typeof category === "string") category = sanitizeString(category, { maxLength: 5000 })
+    if (typeof priority === "string") priority = sanitizeString(priority, { maxLength: 5000 })
+    if (typeof trendId === "string") trendId = sanitizeString(trendId, { maxLength: 5000 })
+    if (typeof userId === "string") userId = sanitizeString(userId, { maxLength: 5000 })
 
     // Sanitize prompt to eliminate any BPI mentions
     const cleanPrompt = prompt
