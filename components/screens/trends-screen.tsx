@@ -25,6 +25,7 @@ import { NewsSection } from "@/components/news/news-section"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { createClient } from "@/lib/supabase"
+import { canAutoGenerateMoreToday } from "@/lib/profile-prefs"
 import { TRENDS_SCREEN_MIN_WEEKLY_TRENDS, shouldRefreshTrends as hasFewerWeeklyTrends } from "@/lib/trend-refresh"
 
 interface DetailedResearch {
@@ -980,6 +981,12 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
           trendTitle: trend.title,
           reason: "Auto-generate prototypes toggle is OFF - aborting generation"
         })
+        return
+      }
+
+      const limitCheck = await canAutoGenerateMoreToday(supabase, user.id)
+      if (!limitCheck.allowed) {
+        await terminalLog("[autoGeneratePrototypeFromTrend] Daily prototype limit reached", limitCheck)
         return
       }
 

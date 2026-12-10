@@ -9,6 +9,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import { supabase } from "@/lib/supabase"
+import { readProfilePrefs, writeProfilePrefs } from "@/lib/profile-prefs"
+import { toast } from "sonner"
 import {
   Dialog,
   DialogContent,
@@ -39,8 +41,6 @@ export function ProfileScreen() {
   const [savingProfile, setSavingProfile] = useState(false)
   const [modalNotice, setModalNotice] = useState("")
 
-  const getPrefsKey = (uid: string | null) => `thryve.profile_prefs.${uid || "guest"}`
-
   useEffect(() => {
     const fetchUserProfile = async () => {
       try {
@@ -51,16 +51,9 @@ export function ProfileScreen() {
         setUserId(uid)
         setUserEmail(user?.email || null)
 
-        try {
-          const savedPrefs = localStorage.getItem(getPrefsKey(uid))
-          if (savedPrefs) {
-            const parsed = JSON.parse(savedPrefs)
-            if (typeof parsed.dailyPrototypes === "number") setDailyPrototypes([parsed.dailyPrototypes])
-            if (typeof parsed.notifications === "boolean") setNotifications(parsed.notifications)
-          }
-        } catch {
-          // ignore localStorage read error
-        }
+        const prefs = readProfilePrefs(uid)
+        setDailyPrototypes([prefs.dailyPrototypes])
+        setNotifications(prefs.notifications)
 
         if (!user) {
           setProfileLoaded(true)
@@ -95,21 +88,25 @@ export function ProfileScreen() {
 
   const handleDailyPrototypesChange = (val: number[]) => {
     setDailyPrototypes(val)
-    try {
-      const existing = JSON.parse(localStorage.getItem(getPrefsKey(userId)) || "{}")
-      localStorage.setItem(getPrefsKey(userId), JSON.stringify({ ...existing, dailyPrototypes: val[0] }))
-    } catch {
-      // ignore localStorage write error
-    }
+    writeProfilePrefs(userId, { dailyPrototypes: val[0] })
   }
 
-  const handleNotificationsToggle = (checked: boolean) => {
+  const handleNotificationsToggle = async (checked: boolean) => {
     setNotifications(checked)
-    try {
-      const existing = JSON.parse(localStorage.getItem(getPrefsKey(userId)) || "{}")
-      localStorage.setItem(getPrefsKey(userId), JSON.stringify({ ...existing, notifications: checked }))
-    } catch {
-      // ignore localStorage write error
+    writeProfilePrefs(userId, { notifications: checked })
+    if (checked && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+      try {
+        const perm = await Notification.requestPermission()
+        if (perm === "granted") {
+          toast.success("Browser notifications enabled")
+        } else {
+          toast.info("Notifications preference saved (browser permission not granted)")
+        }
+      } catch {
+        // Ignore browser notification permission error
+      }
+    } else {
+      toast.success(checked ? "Push notifications enabled" : "Push notifications muted")
     }
   }
 

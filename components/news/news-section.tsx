@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from "react"
 import useEmblaCarousel from "embla-carousel-react"
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
+import { toast } from "sonner"
 import { NewsModal } from "./news-modal"
 import { supabase } from "@/lib/supabase"
 
@@ -182,10 +183,10 @@ export function NewsSection() {
     slidesToScroll: 1,
   })
 
-  const fetchLiveNews = useCallback(async () => {
+  const fetchLiveNews = useCallback(async (isManual = false) => {
     try {
       setRefreshing(true)
-      const res = await fetch("/api/news")
+      const res = await fetch(`/api/news?ts=${Date.now()}`, { cache: "no-store" })
       const ct = res.headers.get("content-type") || ""
       const data = ct.includes("application/json") ? await res.json() : { items: [] }
 
@@ -200,12 +201,17 @@ export function NewsSection() {
         itemsRef.current = nextItems
         setError(null)
         await saveNewsToSupabase(limitedItems)
-      } else if (data.error && itemsRef.current.length === 0) {
-        setError(data.error)
+        if (isManual) toast.success(`Refreshed ${nextItems.length} news articles`)
+      } else {
+        const msg = data.error || "No fresh news returned. AI/search may be temporarily busy."
+        if (itemsRef.current.length === 0) setError(msg)
+        if (isManual) toast.error(msg)
       }
     } catch (e: any) {
       console.error("[NewsSection] Live fetch error:", e)
-      if (itemsRef.current.length === 0) setError(e?.message || "Failed to load live news")
+      const msg = e?.message || "Failed to load live news"
+      if (itemsRef.current.length === 0) setError(msg)
+      if (isManual) toast.error(msg)
     } finally {
       setRefreshing(false)
       setLoading(false)
@@ -269,7 +275,7 @@ export function NewsSection() {
           </button>
 
           <button
-            onClick={() => fetchLiveNews()}
+            onClick={() => fetchLiveNews(true)}
             disabled={refreshing || loading}
             className="p-1.5 rounded-lg border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-50 transition-colors disabled:opacity-50"
             aria-label="Refresh news"

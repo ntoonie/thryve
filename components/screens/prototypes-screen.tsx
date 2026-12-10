@@ -35,6 +35,7 @@ import { WebBrowserModal } from "@/components/web-browser-modal"
 import { PrototypeViewAll } from "@/components/prototype-view-all"
 import { V0ChatModal } from "@/components/v0-chat-modal"
 import { createClient } from "@/lib/supabase"
+import { canAutoGenerateMoreToday, notifyIfEnabled } from "@/lib/profile-prefs"
 
 interface Prototype {
   id: string
@@ -287,6 +288,14 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
         return
       }
 
+      const limitCheck = await canAutoGenerateMoreToday(supabase, user.id)
+      if (!limitCheck.allowed) {
+        console.log(
+          `[PROTOTYPES-SCREEN] Daily auto-prototype limit reached (${limitCheck.todayCount}/${limitCheck.limit})`,
+        )
+        return
+      }
+
       console.log("[PROTOTYPES-SCREEN] Toggle check PASSED - proceeding with auto-generation")
 
       // Find automatic trends with a prototype_prompt that don't yet have a prototype record
@@ -432,7 +441,17 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
 
       if (response.ok) {
         const data = await response.json()
-        setPrototypes(data.prototypes || [])
+        const nextList: Prototype[] = data.prototypes || []
+        setPrototypes((prev) => {
+          const prevGenerating = new Set(prev.filter((p) => p.status === "Generating").map((p) => p.id))
+          for (const item of nextList) {
+            if (prevGenerating.has(item.id) && item.status === "Ready") {
+              notifyIfEnabled("Prototype Ready", `"${item.title}" is ready to preview.`, userId)
+              toast.success(`"${item.title}" is ready!`)
+            }
+          }
+          return nextList
+        })
       } else {
         const errorText = await response.text()
         console.error("[PROTOTYPES-SCREEN] API request failed:", errorText)

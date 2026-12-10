@@ -1216,22 +1216,26 @@ export function AIChatScreen() {
         data: { session },
       } = await supabase.auth.getSession()
 
-      const historyDigest = recentMessages
-        .map((m) => `${m.message_type === "user" ? "User" : "Yve"}: ${m.content.slice(0, 500)}`)
-        .join("\n")
+      // Focus on current instruction + attached data + active Trend spec rather than unrelated earlier chat turns
+      const hasInlineAttachment = instruction.includes("--- Attached ")
+      const isShortReferentialCommand = !hasInlineAttachment && instruction.trim().length < 55
+      const lastBotSuggestion = isShortReferentialCommand
+        ? [...recentMessages].reverse().find((m) => m.message_type === "bot" && !m.isStreaming)?.content.slice(0, 1200)
+        : undefined
 
+      const cleanTitleSeed = instruction.split("\n")[0].replace(/\s+/g, " ").trim()
       const rawTitle =
         contextInfo?.type === "trend"
           ? `${contextInfo.title} App`
-          : contextInfo?.title || instruction.slice(0, 50)
+          : contextInfo?.title || (cleanTitleSeed.length > 50 ? `${cleanTitleSeed.slice(0, 47)}...` : cleanTitleSeed) || "Generated App Prototype"
 
       const promptParts = [
         contextInfo?.type === "trend" ? `Trend Concept: ${contextInfo.title} (${contextInfo.category})` : "",
         contextInfo?.summary ? `Summary: ${contextInfo.summary}` : "",
         contextInfo?.prototypePrompt ? `Specification:\n${contextInfo.prototypePrompt}` : "",
-        historyDigest ? `Conversation Context:\n${historyDigest}` : "",
-        `User Build Request: ${instruction}`,
-        `Requirements: Build a complete, interactive, mobile-responsive HTML/Tailwind/JS prototype with working navigation, interactive controls, and realistic mock data.`,
+        lastBotSuggestion ? `Latest Proposed Concept Summary:\n${lastBotSuggestion}` : "",
+        `User Build Request:\n${instruction}`,
+        `CRITICAL REQUIREMENTS:\n- Build the interactive application, tool, or dashboard UI described in the User Build Request and active specification.\n- NEVER render prior chat conversation logs, Q&A transcripts, or security test prompts as a mock chat window unless the user explicitly asks to build a chat log viewer.\n- Provide working tabs, buttons, interactive controls, and realistic domain mock data.`,
       ].filter(Boolean)
 
       const headers: Record<string, string> = { "Content-Type": "application/json" }

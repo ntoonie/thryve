@@ -29,7 +29,9 @@ export async function formatAttachedFilesContext(files: File[]): Promise<string>
       TEXT_EXT_RE.test(file.name)
 
     if (!isTextLike) {
-      sections.push(`[Attached binary file: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)]`)
+      sections.push(
+        `[Attached binary document: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB) — raw binary contents cannot be read inline; rely on user instructions rather than guessing document contents]`,
+      )
       continue
     }
 

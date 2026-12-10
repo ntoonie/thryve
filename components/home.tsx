@@ -614,30 +614,25 @@ export default function Home() {
         <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
       </div>
 
-      {/* Mobile Profile Modal */}
+      {/* Full-Screen Mobile Profile View */}
       {showProfileModal && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/30 backdrop-blur-sm animate-fade-in"
-            onClick={() => setShowProfileModal(false)}
-          />
-          <div className="fixed inset-y-0 right-0 w-full max-w-sm bg-white z-50 shadow-xl flex flex-col animate-slide-in-right">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gradient-to-r from-red-50 to-rose-50">
-              <h2 className="text-lg font-semibold text-gray-800">Profile</h2>
-              <button
-                onClick={() => setShowProfileModal(false)}
-                className="p-2 rounded-full hover:bg-white transition-colors"
-              >
-                <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              <ProfileScreen />
-            </div>
+        <div className="fixed inset-0 w-full bg-white z-50 flex flex-col animate-fade-in lg:hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-gradient-to-r from-red-50 to-rose-50">
+            <h2 className="text-lg font-semibold text-gray-800">Profile</h2>
+            <button
+              onClick={() => setShowProfileModal(false)}
+              className="p-2 rounded-full hover:bg-white transition-colors"
+              aria-label="Close profile"
+            >
+              <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
           </div>
-        </>
+          <div className="flex-1 overflow-y-auto pb-8">
+            <ProfileScreen />
+          </div>
+        </div>
       )}
     </div>
   )
