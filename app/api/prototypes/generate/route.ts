@@ -189,11 +189,15 @@ async function generatePrototypeAsync(params: {
     console.log("[PROTOTYPES-GEMINI] Database updated with ready status and preview URL")
   } catch (error: any) {
     console.error("[PROTOTYPES-GEMINI] Generation failed:", error)
+    const rawMsg = error instanceof Error ? error.message : "Failed to generate prototype UI"
+    const cleanMsg = rawMsg.includes("503 Service Unavailable")
+      ? "AI service is experiencing temporary high demand (503). Please click Retry Generation in a moment."
+      : rawMsg.replace(/https:\/\/generativelanguage\.googleapis\.com[^\s\]]+/g, "Gemini API")
     await supabaseAdmin
       .from("prototypes")
       .update({
         status: "Failed",
-        error_message: error instanceof Error ? error.message : "Failed to generate prototype UI",
+        error_message: cleanMsg,
         generation_completed_at: new Date().toISOString(),
       })
       .eq("id", prototypeId)

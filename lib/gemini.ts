@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 
-// Known overloaded/stalled aliases that hang before failing; demoted to fallback unless explicitly kept last
-const STALLED_ENV_ALIASES = new Set(["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])
+// Known overloaded/stalled aliases that hang before failing; demoted or skipped
+const STALLED_ENV_ALIASES = new Set(["gemini-flash-latest", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])
 const ENV_MODEL = process.env.GEMINI_MODEL
 
 // Active Gemini models ordered by measured latency & reliability
@@ -10,10 +10,10 @@ export const DEFAULT_GEMINI_MODEL =
 
 export const ACTIVE_GEMINI_MODELS = [
   DEFAULT_GEMINI_MODEL,
+  "gemini-3-flash-preview",
   "gemini-3.5-flash-lite",
   "gemini-flash-lite-latest",
   "gemini-3.5-flash",
-  "gemini-3.6-flash",
   "gemini-3.7-flash",
   "gemini-flash-latest",
 ]
@@ -74,7 +74,7 @@ export async function generateWithFallback(
   const genAI = getGeminiClient()
   // Unique models to try in priority order
   const modelsToTry = getCandidateModels(config.preferredModel)
-  const timeoutMs = config.timeoutMs ?? ((config.maxOutputTokens ?? 16384) > 4096 ? 45_000 : 15_000)
+  const timeoutMs = config.timeoutMs ?? ((config.maxOutputTokens ?? 16384) > 4096 ? 25_000 : 15_000)
 
   let lastError: any = null
 
@@ -240,7 +240,8 @@ Ensure all views, tabs, modal actions, and interactive widgets are fully coded a
 
   let generatedHtml = await generateWithFallback(userPrompt, systemPrompt, {
     temperature: 0.7,
-    maxOutputTokens: 32768,
+    maxOutputTokens: 16384,
+    timeoutMs: 25_000,
   })
 
   // Strip code fences if the model included them

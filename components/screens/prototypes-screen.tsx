@@ -959,11 +959,13 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                       <p className="text-sm text-gray-600">This may take a few minutes</p>
                     </div>
                   ) : prototype.status === "Failed" ? (
-                    <div className="mb-4 border border-red-200 rounded-lg p-8 text-center bg-red-50">
+                    <div className="mb-4 border border-red-200 rounded-lg p-6 text-center bg-red-50 overflow-hidden">
                       <AlertCircle className="w-8 h-8 mx-auto mb-2 text-red-600" />
                       <p className="text-red-600 font-medium">Generation failed</p>
                       {prototype.error_message && (
-                        <p className="text-sm text-gray-600 mt-1">{prototype.error_message}</p>
+                        <p className="text-xs text-gray-600 mt-1.5 break-words [overflow-wrap:anywhere] line-clamp-4">
+                          {prototype.error_message}
+                        </p>
                       )}
                     </div>
                   ) : null}
