@@ -27,6 +27,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { createClient } from "@/lib/supabase"
 import { canAutoGenerateMoreToday } from "@/lib/profile-prefs"
 import { TRENDS_SCREEN_MIN_WEEKLY_TRENDS, shouldRefreshTrends as hasFewerWeeklyTrends } from "@/lib/trend-refresh"
+import { isBrowserOnline } from "@/lib/offline-cache"
 
 interface DetailedResearch {
   keyInsights: {
@@ -1182,6 +1183,10 @@ Focus on creating a fully functional, production-ready prototype that users can 
   }
 
   async function searchForMoreTrends(count: number, generationType: "automatic" | "manual" = "manual") {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to search for new market trends.")
+      return
+    }
     await terminalLog("[searchForMoreTrends] CALLED with params:", {
       count,
       generationType,
@@ -1319,6 +1324,10 @@ Focus on creating a fully functional, production-ready prototype that users can 
 
   async function searchForCategoryTrends(searchTopic: string, count = 1) {
     if (!searchTopic.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to search trends by category.")
+      return
+    }
 
     setSearchingCategory(true)
     try {

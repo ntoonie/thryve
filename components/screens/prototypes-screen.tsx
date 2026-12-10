@@ -36,6 +36,13 @@ import { PrototypeViewAll } from "@/components/prototype-view-all"
 import { V0ChatModal } from "@/components/v0-chat-modal"
 import { createClient } from "@/lib/supabase"
 import { canAutoGenerateMoreToday, notifyIfEnabled } from "@/lib/profile-prefs"
+import {
+  getCachedAuthUser,
+  getCachedPrototypes,
+  isBrowserOnline,
+  prewarmOfflineUrls,
+  saveCachedPrototypes,
+} from "@/lib/offline-cache"
 
 interface Prototype {
   id: string
@@ -412,8 +419,16 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
     try {
       if (!silent) setLoading(true)
 
+      if (!isBrowserOnline()) {
+        const cached = getCachedPrototypes<Prototype>()
+        if (cached.length > 0) {
+          setPrototypes(cached)
+        }
+        return
+      }
+
       const supabase = createClient()
-      let userId: string | null = null
+      let userId: string | null = getCachedAuthUser()?.id || null
       let accessToken: string | undefined = undefined
 
       try {
@@ -442,6 +457,12 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
       if (response.ok) {
         const data = await response.json()
         const nextList: Prototype[] = data.prototypes || []
+        saveCachedPrototypes(nextList)
+        prewarmOfflineUrls(
+          nextList
+            .filter((p) => p.status === "Ready")
+            .map((p) => p.v0_url || `/api/prototypes/preview/${p.id}`),
+        )
         setPrototypes((prev) => {
           const prevGenerating = new Set(prev.filter((p) => p.status === "Generating").map((p) => p.id))
           for (const item of nextList) {
@@ -455,9 +476,13 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
       } else {
         const errorText = await response.text()
         console.error("[PROTOTYPES-SCREEN] API request failed:", errorText)
+        const cached = getCachedPrototypes<Prototype>()
+        if (cached.length > 0) setPrototypes(cached)
       }
     } catch (error) {
       console.error("[PROTOTYPES-SCREEN] Fetch prototypes error:", error)
+      const cached = getCachedPrototypes<Prototype>()
+      if (cached.length > 0) setPrototypes(cached)
     } finally {
       if (!silent) setLoading(false)
     }
@@ -510,6 +535,10 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   }, [filteredPrototypes, currentPage])
 
   const handleGeneratePrototype = async () => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to generate a new prototype.")
+      return
+    }
     if (!targetMarket.trim() || !description.trim()) {
       toast.error("Please fill in both target market and description.")
       return
@@ -583,6 +612,11 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
   }
 
   const handleDeletePrototype = async (id: string) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to delete prototypes.")
+      setConfirmDeleteId(null)
+      return
+    }
     try {
       const res = await fetch(`/api/prototypes/generate?id=${encodeURIComponent(id)}`, { method: "DELETE" })
       if (!res.ok) throw new Error("Failed to delete prototype")
@@ -596,6 +630,10 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
   }
 
   const handleRetryPrototype = async (prototype: Prototype) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to retry prototype generation.")
+      return
+    }
     try {
       setRetryingId(prototype.id)
       const supabase = createClient()

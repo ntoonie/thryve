@@ -14,6 +14,12 @@ import { ShareToWorkspaceModal } from "@/components/share-to-workspace-modal"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
 import { readSpreadsheetFileAsCsv } from "@/lib/spreadsheet"
 import { supabase } from "@/lib/supabase"
+import {
+  getCachedUtilities,
+  isBrowserOnline,
+  prewarmOfflineUrls,
+  saveCachedUtilities,
+} from "@/lib/offline-cache"
 
 interface UploadedFile {
   id: string
@@ -122,6 +128,14 @@ export function UtilitiesScreen() {
   const loadExistingUtilities = async () => {
     try {
       setLoading(true)
+      if (!isBrowserOnline()) {
+        const cached = getCachedUtilities<UploadedFile>()
+        if (cached.length > 0) {
+          setUploadedFiles(cached)
+        }
+        return
+      }
+
       const {
         data: { session },
       } = await supabase.auth.getSession()
@@ -161,8 +175,18 @@ export function UtilitiesScreen() {
       }))
 
       setUploadedFiles(utilities)
+      saveCachedUtilities(utilities)
+      prewarmOfflineUrls(
+        utilities
+          .filter((u) => u.status === "ready")
+          .map((u) => u.dashboardUrl || `/api/utilities/dashboard/${u.id}`),
+      )
     } catch (error) {
       console.error("[Utilities] Error loading utilities:", error)
+      const cached = getCachedUtilities<UploadedFile>()
+      if (cached.length > 0) {
+        setUploadedFiles(cached)
+      }
     } finally {
       setLoading(false)
     }
@@ -170,6 +194,10 @@ export function UtilitiesScreen() {
 
   const processFile = async (file: File) => {
     if (!file) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to analyze new datasets.")
+      return
+    }
 
     console.log("[Utilities] Processing file for analysis:", file.name, file.size)
     setIsUploading(true)
@@ -558,6 +586,11 @@ export function UtilitiesScreen() {
   }
 
   const handleDeleteUtility = async (file: UploadedFile) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to delete datasets.")
+      setConfirmDeleteFile(null)
+      return
+    }
     try {
       const res = await fetch(`/api/utilities?id=${encodeURIComponent(file.id)}`, { method: "DELETE" })
       if (res.ok) {
@@ -575,6 +608,10 @@ export function UtilitiesScreen() {
   }
 
   const deploySpecificVersion = async (utilityId: string, versionId: string) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to deploy dashboard versions.")
+      return
+    }
     try {
       setDeployingVersions((prev) => new Set(prev).add(versionId))
 

@@ -14,9 +14,17 @@ import { ForgotPasswordScreen } from "@/components/auth/forgot-password-screen"
 import { supabase } from "@/lib/supabase"
 import { User } from "lucide-react"
 import { ProfileScreen } from "@/components/screens/profile-screen"
-// Profile lives in sidebar on desktop; restored dedicated button/modal on mobile
+// Profile lives in sidebar on desktop and toggles native tab view on mobile
 import { OnboardingScreen } from "@/components/onboarding-screen"
 import { HOME_MIN_WEEKLY_TRENDS, shouldRefreshTrends } from "@/lib/trend-refresh"
+import {
+  clearUserOfflineCaches,
+  getCachedAuthUser,
+  getCachedTrends,
+  isBrowserOnline,
+  saveCachedAuthUser,
+  saveCachedTrends,
+} from "@/lib/offline-cache"
 import { toast } from "sonner"
 
 type AuthState = "login" | "register" | "forgot-password" | "authenticated" | "loading"
@@ -132,7 +140,7 @@ export default function Home() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [showAuthFade, setShowAuthFade] = useState(false)
   const [authState, setAuthState] = useState<AuthState>("loading")
-  const [showProfileModal, setShowProfileModal] = useState(false)
+  const previousTabRef = useRef("prototypes")
   const [globalTrends, setGlobalTrends] = useState<any[]>([])
   const screenContainerRef = useRef<HTMLDivElement>(null)
   const [debugInfo, setDebugInfo] = useState<DebugInfo>({
@@ -216,6 +224,22 @@ export default function Home() {
         }
 
         console.log("Checking auth session...")
+        if (!isBrowserOnline()) {
+          const cachedUser = getCachedAuthUser()
+          if (cachedUser) {
+            setDebugInfo((prev) => ({
+              ...prev,
+              authState: "authenticated",
+              userId: cachedUser.id,
+              email: cachedUser.email,
+              authError: null,
+              timestamp: new Date().toISOString(),
+            }))
+            setAuthState("authenticated")
+            return
+          }
+        }
+
         const {
           data: { session },
           error,
@@ -223,6 +247,11 @@ export default function Home() {
 
         if (error) {
           console.error("Session check error:", error)
+          const cachedUser = !isBrowserOnline() ? getCachedAuthUser() : null
+          if (cachedUser) {
+            setAuthState("authenticated")
+            return
+          }
           setDebugInfo((prev) => ({
             ...prev,
             authState: "login",
@@ -235,6 +264,11 @@ export default function Home() {
 
         if (session && session.user) {
           console.log("Found existing session for user:", session.user.email)
+          saveCachedAuthUser({
+            id: session.user.id,
+            email: session.user.email || null,
+            user_metadata: session.user.user_metadata,
+          })
           setDebugInfo((prev) => ({
             ...prev,
             authState: "authenticated",
@@ -258,6 +292,11 @@ export default function Home() {
         }
       } catch (error) {
         console.error("Session initialization error:", error)
+        const cachedUser = !isBrowserOnline() ? getCachedAuthUser() : null
+        if (cachedUser) {
+          setAuthState("authenticated")
+          return
+        }
         setDebugInfo((prev) => ({
           ...prev,
           authState: "login",
@@ -276,6 +315,11 @@ export default function Home() {
       console.log("Auth state changed:", event, session?.user?.email)
 
       if (event === "SIGNED_IN" && session) {
+        saveCachedAuthUser({
+          id: session.user.id,
+          email: session.user.email || null,
+          user_metadata: session.user.user_metadata,
+        })
         setDebugInfo((prev) => ({
           ...prev,
           authState: "authenticated",
@@ -286,6 +330,7 @@ export default function Home() {
         }))
         setAuthState("authenticated")
       } else if (event === "SIGNED_OUT") {
+        clearUserOfflineCaches()
         setDebugInfo((prev) => ({
           ...prev,
           authState: "login",
@@ -313,6 +358,15 @@ export default function Home() {
       }
 
       const run = async () => {
+        const cachedTrends = getCachedTrends<any>()
+        if (cachedTrends.length > 0) {
+          setGlobalTrends(cachedTrends)
+        }
+
+        if (!isBrowserOnline()) {
+          return
+        }
+
         try {
           console.log("[App] User authenticated, loading trends...")
 
@@ -345,6 +399,7 @@ export default function Home() {
           }))
 
           setGlobalTrends(trends)
+          saveCachedTrends(trends)
           setDebugInfo((prev) => ({
             ...prev,
             trendsCount: trends.length,
@@ -522,6 +577,7 @@ export default function Home() {
       }))
 
       setGlobalTrends(trends)
+      saveCachedTrends(trends)
       console.log("[App] Refreshed global trends:", trends.length)
     } catch (error) {
       console.error("[App] Failed to refresh global trends:", error)
@@ -581,7 +637,16 @@ export default function Home() {
   }
 
   if (authState !== "authenticated") {
-    return <div className="animate-fade-in">{renderAuthScreen()}</div>
+    return <div>{renderAuthScreen()}</div>
+  }
+
+  const handleMobileProfileToggle = () => {
+    if (activeTab === "profile") {
+      setActiveTab(previousTabRef.current || "prototypes")
+    } else {
+      previousTabRef.current = activeTab
+      setActiveTab("profile")
+    }
   }
 
   return (
@@ -591,12 +656,18 @@ export default function Home() {
 
     <div className="lg:flex-1 flex-1 relative lg:ml-64">{/* shift content right by sidebar width on desktop */}
           {/* Mobile profile button (hidden on lg) */}
-          <div className="absolute top-3 right-4 z-30 lg:hidden">
+          <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-4 z-30 lg:hidden">
             <button
-              onClick={() => setShowProfileModal(true)}
-              className="p-2 rounded-full bg-white/90 backdrop-blur-sm border border-gray-200 shadow-sm hover:bg-white hover:shadow-md transition-all duration-200"
+              onClick={handleMobileProfileToggle}
+              aria-label={activeTab === "profile" ? "Close profile" : "Open profile"}
+              aria-pressed={activeTab === "profile"}
+              className={`p-2 rounded-full border shadow-sm active:scale-95 ${
+                activeTab === "profile"
+                  ? "bg-[#7A1216] text-white border-[#7A1216]"
+                  : "bg-white/95 backdrop-blur-sm text-gray-700 border-gray-200 hover:bg-white"
+              }`}
             >
-              <User size={20} className="text-gray-700" />
+              <User size={20} />
             </button>
           </div>
 
@@ -613,27 +684,6 @@ export default function Home() {
       <div className="lg:hidden">
         <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
       </div>
-
-      {/* Full-Screen Mobile Profile View */}
-      {showProfileModal && (
-        <div className="fixed inset-0 w-full bg-white z-50 flex flex-col animate-fade-in lg:hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-gradient-to-r from-red-50 to-rose-50">
-            <h2 className="text-lg font-semibold text-gray-800">Profile</h2>
-            <button
-              onClick={() => setShowProfileModal(false)}
-              className="p-2 rounded-full hover:bg-white transition-colors"
-              aria-label="Close profile"
-            >
-              <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto pb-8">
-            <ProfileScreen />
-          </div>
-        </div>
-      )}
     </div>
   )
 }

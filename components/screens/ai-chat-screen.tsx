@@ -30,6 +30,14 @@ import { toast } from "sonner"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { formatAttachedFilesContext } from "@/lib/file-attachments"
+import {
+  getCachedChatConversations,
+  getCachedChatMessages,
+  getCachedUtilities,
+  isBrowserOnline,
+  saveCachedChatConversations,
+  saveCachedChatMessages,
+} from "@/lib/offline-cache"
 
 const BUILD_APP_RE = /^(?:do|build|create|generate|make|spin\s*up)\s+(?:the|this|an?)\s+(?:app|prototype|ui|web\s*app|webapp|mvp)\b|\b(?:do|build|create|generate|make|turn\s+this\s+into)\b.*\b(?:app|prototype|webapp)\b/i
 
@@ -133,31 +141,39 @@ async function saveMessageToSupabase(
 }
 
 async function loadConversationsFromSupabase(): Promise<ConversationHistory[]> {
+  if (!isBrowserOnline()) {
+    return getCachedChatConversations<ConversationHistory>()
+  }
   try {
     const authHeaders = await getChatAuthHeaders()
     const res = await fetch("/api/ai-chat/history", {
       headers: authHeaders,
       cache: "no-store",
     })
-    if (!res.ok) return []
+    if (!res.ok) return getCachedChatConversations<ConversationHistory>()
     const data = await res.json()
-    return Array.isArray(data.conversations) ? data.conversations : []
+    const list = Array.isArray(data.conversations) ? data.conversations : []
+    saveCachedChatConversations(list)
+    return list
   } catch (error) {
     console.error("[AI-Chat] Failed to load conversations:", error)
-    return []
+    return getCachedChatConversations<ConversationHistory>()
   }
 }
 
 async function loadMessagesFromSupabase(conversationId: string): Promise<Message[]> {
+  if (!isBrowserOnline()) {
+    return getCachedChatMessages<Message>(conversationId)
+  }
   try {
     const authHeaders = await getChatAuthHeaders()
     const res = await fetch(`/api/ai-chat/history?conversationId=${encodeURIComponent(conversationId)}`, {
       headers: authHeaders,
       cache: "no-store",
     })
-    if (!res.ok) return []
+    if (!res.ok) return getCachedChatMessages<Message>(conversationId)
     const data = await res.json()
-    return (data.messages || []).map((msg: any) => ({
+    const mapped: Message[] = (data.messages || []).map((msg: any) => ({
       id: msg.id,
       content: msg.content,
       message_type: msg.message_type,
@@ -167,9 +183,11 @@ async function loadMessagesFromSupabase(conversationId: string): Promise<Message
       prototype_id: msg.prototype_id,
       prototype_title: msg.prototype_title,
     }))
+    saveCachedChatMessages(conversationId, mapped)
+    return mapped
   } catch (error) {
     console.error("[AI-Chat] Failed to load messages:", error)
-    return []
+    return getCachedChatMessages<Message>(conversationId)
   }
 }
 
@@ -541,13 +559,24 @@ export function AIChatScreen() {
       console.log("[AI-Chat-Screen] Loading messages from Supabase (client-side)")
       const messages = await loadMessagesFromSupabase(conversationId)
       setMessages(messages)
+      saveCachedChatMessages(conversationId, messages)
 
       // Check deployment status for utility messages
-      await checkVersionDeploymentStatus(messages)
+      if (isBrowserOnline()) {
+        await checkVersionDeploymentStatus(messages)
+      }
     } catch (error) {
       console.error("Error loading messages:", error)
     }
   }
+
+  useEffect(() => {
+    if (!currentConversationId || messages.length === 0) return
+    const settled = messages.filter((m) => !m.isStreaming)
+    if (settled.length > 0) {
+      saveCachedChatMessages(currentConversationId, settled)
+    }
+  }, [currentConversationId, messages])
 
   const checkVersionDeploymentStatus = async (messages: Message[]) => {
     try {
@@ -611,6 +640,12 @@ export function AIChatScreen() {
 
   const handleSaveEdit = async () => {
     if (!editingMessageId || !editingContent.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to edit and regenerate responses.")
+      setEditingMessageId(null)
+      setEditingContent("")
+      return
+    }
 
     const editedMessage = messages.find((msg) => msg.id === editingMessageId)
     const isUserMessage = editedMessage?.message_type === "user"
@@ -721,6 +756,10 @@ export function AIChatScreen() {
 
   const sendMessage = async (messageContent: string, isEdit = false, editMessageId?: string) => {
     if ((!messageContent.trim() && selectedFiles.length === 0) || isLoading) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to send new messages to Yve.")
+      return
+    }
 
     setIsLoading(true)
     const attachments = selectedFiles
@@ -1050,22 +1089,28 @@ export function AIChatScreen() {
       // For utility context, fetch the utility information via server API so both signed-in and guest sessions work
       if (conversation.context_type === "utility") {
         try {
-          const authHeaders = await getChatAuthHeaders()
-          const res = await fetch("/api/utilities", { headers: authHeaders, cache: "no-store" })
-          const data = res.ok ? await res.json() : null
-          const utility = (data?.utilities || []).find((u: any) => u.id === conversation.context_id)
+          let utility: any = null
+          if (isBrowserOnline()) {
+            const authHeaders = await getChatAuthHeaders()
+            const res = await fetch("/api/utilities", { headers: authHeaders, cache: "no-store" })
+            const data = res.ok ? await res.json() : null
+            utility = (data?.utilities || []).find((u: any) => u.id === conversation.context_id)
+          }
+          if (!utility) {
+            utility = getCachedUtilities<any>().find((u) => u.id === conversation.context_id) || null
+          }
 
           if (utility) {
             setContextInfo({
               type: "utility",
               id: utility.id,
-              title: utility.file_name,
-              file_name: utility.file_name,
+              title: utility.file_name || utility.name,
+              file_name: utility.file_name || utility.name,
               file_size: utility.file_size,
               status: utility.status,
               charts_count: utility.charts_count,
-              generated_code: utility.generated_code,
-              dashboard_url: utility.dashboard_url,
+              generated_code: utility.generated_code || utility.generatedCode,
+              dashboard_url: utility.dashboard_url || utility.dashboardUrl,
               sandbox_id: utility.sandbox_id,
             })
           } else {
@@ -1145,6 +1190,10 @@ export function AIChatScreen() {
 
   const handleRenameConversation = async () => {
     if (!renameTarget || !renameTarget.title.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to rename conversations.")
+      return
+    }
     try {
       const authHeaders = await getChatAuthHeaders()
       const res = await fetch("/api/ai-chat/history", {
@@ -1180,6 +1229,10 @@ export function AIChatScreen() {
 
   const handleDeployUtilityRevisionFromModal = async (version: any) => {
     if (!contextInfo?.id) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to deploy dashboard versions.")
+      return
+    }
     setDeployingUtilityVersionId(version.id)
     try {
       const res = await fetch("/api/generate-dashboard", {

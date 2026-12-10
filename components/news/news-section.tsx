@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 import { NewsModal } from "./news-modal"
 import { supabase } from "@/lib/supabase"
+import { getCachedNews, isBrowserOnline, saveCachedNews } from "@/lib/offline-cache"
 
 type NewsItem = {
   id?: string // Added id field for Supabase
@@ -184,6 +185,12 @@ export function NewsSection() {
   })
 
   const fetchLiveNews = useCallback(async (isManual = false) => {
+    if (!isBrowserOnline()) {
+      if (isManual) toast.info("You are offline — showing saved news.")
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
     try {
       setRefreshing(true)
       const res = await fetch(`/api/news?ts=${Date.now()}`, { cache: "no-store" })
@@ -200,6 +207,7 @@ export function NewsSection() {
         setItems(nextItems)
         itemsRef.current = nextItems
         setError(null)
+        saveCachedNews({ items: limitedItems, updatedAt: new Date().toISOString() })
         await saveNewsToSupabase(limitedItems)
         if (isManual) toast.success(`Refreshed ${nextItems.length} news articles`)
       } else {
@@ -222,6 +230,19 @@ export function NewsSection() {
     let mounted = true
 
     const initializeNews = async () => {
+      const cached = getCachedNews()
+      if (cached?.items?.length && mounted) {
+        const initialCached = cached.items.slice(0, 6)
+        setItems(initialCached)
+        itemsRef.current = initialCached
+        setLoading(false)
+      }
+
+      if (!isBrowserOnline()) {
+        if (mounted) setLoading(false)
+        return
+      }
+
       try {
         const supabaseNews = await loadNewsFromSupabase()
         if (supabaseNews.length > 0 && mounted) {
@@ -229,6 +250,7 @@ export function NewsSection() {
           setItems(initial)
           itemsRef.current = initial
           setLoading(false)
+          saveCachedNews({ items: supabaseNews, updatedAt: new Date().toISOString() })
 
           const latestDate = await checkLatestNewsDate()
           if (!shouldRefreshNews(latestDate)) {

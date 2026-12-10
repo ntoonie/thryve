@@ -10,6 +10,12 @@ import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import { supabase } from "@/lib/supabase"
 import { readProfilePrefs, writeProfilePrefs } from "@/lib/profile-prefs"
+import {
+  getCachedAuthUser,
+  getCachedProfile,
+  isBrowserOnline,
+  saveCachedProfile,
+} from "@/lib/offline-cache"
 import { toast } from "sonner"
 import {
   Dialog,
@@ -44,18 +50,43 @@ export function ProfileScreen() {
   useEffect(() => {
     const fetchUserProfile = async () => {
       try {
+        const cachedUser = getCachedAuthUser()
+        const cachedProfile = getCachedProfile()
+
+        if (!isBrowserOnline() && cachedUser) {
+          setUserId(cachedUser.id)
+          setUserEmail(cachedUser.email)
+          const prefs = readProfilePrefs(cachedUser.id)
+          setDailyPrototypes([prefs.dailyPrototypes])
+          setNotifications(prefs.notifications)
+          if (cachedProfile) {
+            setUserProfile(cachedProfile)
+            setEditFirstName(cachedProfile.first_name || "")
+            setEditLastName(cachedProfile.last_name || "")
+            setAutoGeneration(cachedProfile.auto_generate_prototypes || false)
+          }
+          setProfileLoaded(true)
+          return
+        }
+
         const {
           data: { user },
         } = await supabase.auth.getUser()
-        const uid = user?.id || null
+        const uid = user?.id || cachedUser?.id || null
         setUserId(uid)
-        setUserEmail(user?.email || null)
+        setUserEmail(user?.email || cachedUser?.email || null)
 
         const prefs = readProfilePrefs(uid)
         setDailyPrototypes([prefs.dailyPrototypes])
         setNotifications(prefs.notifications)
 
         if (!user) {
+          if (cachedProfile) {
+            setUserProfile(cachedProfile)
+            setEditFirstName(cachedProfile.first_name || "")
+            setEditLastName(cachedProfile.last_name || "")
+            setAutoGeneration(cachedProfile.auto_generate_prototypes || false)
+          }
           setProfileLoaded(true)
           return
         }
@@ -68,10 +99,17 @@ export function ProfileScreen() {
 
         if (error) {
           console.error("Error fetching profile:", error)
+          if (cachedProfile) {
+            setUserProfile(cachedProfile)
+            setEditFirstName(cachedProfile.first_name || "")
+            setEditLastName(cachedProfile.last_name || "")
+            setAutoGeneration(cachedProfile.auto_generate_prototypes || false)
+          }
           setProfileLoaded(true)
           return
         }
 
+        saveCachedProfile(profile)
         setUserProfile(profile)
         setEditFirstName(profile?.first_name || "")
         setEditLastName(profile?.last_name || "")
@@ -79,6 +117,13 @@ export function ProfileScreen() {
         setProfileLoaded(true)
       } catch (error) {
         console.error("Error fetching user profile:", error)
+        const cachedProfile = getCachedProfile()
+        if (cachedProfile) {
+          setUserProfile(cachedProfile)
+          setEditFirstName(cachedProfile.first_name || "")
+          setEditLastName(cachedProfile.last_name || "")
+          setAutoGeneration(cachedProfile.auto_generate_prototypes || false)
+        }
         setProfileLoaded(true)
       }
     }
@@ -337,7 +382,7 @@ export function ProfileScreen() {
   ]
 
   return (
-    <div className="p-4 space-y-6 lg:pl-8 lg:pr-8 xl:pl-12 xl:pr-12">
+    <div className="p-4 pb-24 lg:pb-6 space-y-6 lg:pl-8 lg:pr-8 xl:pl-12 xl:pr-12">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-[#7A1216] mb-2">Profile</h1>
         <p className="text-sm text-gray-600">Manage your account and preferences</p>

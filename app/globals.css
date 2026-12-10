@@ -130,14 +130,16 @@
   background: transparent;
 }
 
-/* Smooth scrolling */
-html {
+/* Smooth scrolling & native PWA overscroll containment */
+html,
+body {
   scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
 }
 
-/* Touch-friendly tap highlights */
+/* Native touch-friendly tap highlights */
 * {
-  -webkit-tap-highlight-color: rgba(122, 18, 22, 0.1);
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Prevent zoom on input focus (iOS) */

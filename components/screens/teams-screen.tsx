@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
 import { TeamDetails } from "@/components/team-details"
 import { createClient } from "@/lib/supabase"
+import { getCachedWorkspaces, isBrowserOnline, saveCachedWorkspaces } from "@/lib/offline-cache"
 
 export function TeamsScreen() {
   const [searchQuery, setSearchQuery] = useState("")
@@ -38,15 +39,20 @@ export function TeamsScreen() {
   }
 
   const fetchTeamsFromSupabase = async () => {
+    if (!isBrowserOnline()) {
+      return getCachedWorkspaces<any>()
+    }
     try {
       const headers = await getAuthHeaders()
       const res = await fetch("/api/workspaces", { headers, cache: "no-store" })
-      if (!res.ok) return []
+      if (!res.ok) return getCachedWorkspaces<any>()
       const data = await res.json()
-      return Array.isArray(data.teams) ? data.teams : []
+      const list = Array.isArray(data.teams) ? data.teams : []
+      saveCachedWorkspaces(list)
+      return list
     } catch (error) {
       console.error("[Teams-Screen] Error fetching teams:", error)
-      return []
+      return getCachedWorkspaces<any>()
     }
   }
 
@@ -124,6 +130,10 @@ export function TeamsScreen() {
 
   const handleSubmitCreateTeam = async () => {
     if (!teamName.trim()) return
+    if (!isBrowserOnline()) {
+      setError("You are offline. Reconnect to create a workspace.")
+      return
+    }
 
     try {
       setLoading(true)
@@ -147,6 +157,10 @@ export function TeamsScreen() {
 
   const handleSubmitJoinTeam = async () => {
     if (!teamCode.trim()) return
+    if (!isBrowserOnline()) {
+      setError("You are offline. Reconnect to join a workspace.")
+      return
+    }
 
     try {
       setLoading(true)
