@@ -1242,12 +1242,12 @@ export function AIChatScreen() {
               </button>
               <div className="flex items-center gap-2 select-none">
                 <img
-                  src="assets/yve_splash_smile_1.svg"
+                  src="/assets/yve_splash_smile_1.svg"
                   alt="Yve mascot"
                   className="w-8 h-8 object-contain flex-shrink-0"
                 />
                 <img
-                  src="assets/yve_wordmark.svg"
+                  src="/assets/yve_wordmark.svg"
                   alt="yve"
                   className="h-7 w-auto object-contain flex-shrink-0"
                 />
@@ -1300,7 +1300,7 @@ export function AIChatScreen() {
           {isInitialState && messages.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center px-6 leading-5">
               <img
-                src="assets/thryve-wink.svg"
+                src="/assets/thryve-wink.svg"
                 alt="AI Yve"
                 className="w-32 h-32 mb-6"
               />
@@ -1320,7 +1320,7 @@ export function AIChatScreen() {
                       {message.message_type === "bot" && (
                         <div className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0">
                           <img
-                            src="assets/thryve-wink.svg"
+                            src="/assets/thryve-wink.svg"
                             alt="Yve"
                             className="w-8 h-8"
                           />
@@ -2104,7 +2104,7 @@ export function AIChatScreen() {
               </div>
               <div className="w-16 h-16 sm:w-20 sm:h-20 flex-shrink-0">
                 <img
-                  src="assets/yve_splash_smile_1.svg"
+                  src="/assets/yve_splash_smile_1.svg"
                   alt="Yve"
                   className="w-full h-full object-contain"
                 />

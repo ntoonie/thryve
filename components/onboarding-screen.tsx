@@ -12,36 +12,36 @@ interface OnboardingScreenProps {
 const onboardingData = [
   {
     id: 1,
-    image: "assets/onboarding_1.svg",
+    image: "/assets/onboarding_1.svg",
     description:
       "Thryve Rapid Prototyping — Deep Market Research, modification on demand, and launches market-ready innovations for a better tomorrow.",
   },
   {
     id: 2,
-    image: "assets/onboarding_2.svg",
+    image: "/assets/onboarding_2.svg",
     description:
       "Discover High-Demand Opportunities. Leverage advanced AI to forecast industry trends. With AI-powered market prototyping we are ready to lead the future.",
   },
   {
     id: 3,
     images: [
-      "assets/onboarding_3.1.svg",
-      "assets/onboarding_3.2.svg",
-      "assets/onboarding_3.3.svg",
-      "assets/onboarding_3.4.svg",
+      "/assets/onboarding_3.1.svg",
+      "/assets/onboarding_3.2.svg",
+      "/assets/onboarding_3.3.svg",
+      "/assets/onboarding_3.4.svg",
     ],
     description:
       "Yve, our agentic AI, is more than a chatbot — she's your design partner, strategist, and late-night idea machine, available 24/7.",
   },
   {
     id: 4,
-    image: "assets/onboarding_4.svg",
+    image: "/assets/onboarding_4.svg",
     description:
       "Bring your team into the process. Enable cross-functional teams to collaborate, review, and iterate in real time.",
   },
   {
     id: 5,
-    image: "assets/onboarding_5.svg",
+    image: "/assets/onboarding_5.svg",
     description: "Thryve enables faster product cycles, smarter decisions, and transformative impact",
     //isLastSlide: true,
   },
