@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { extractUpdatedHtmlFromResponse, summarizeRevisions } from "@/lib/prototype-revisions"
+import { extractUpdatedHtmlFromResponse, summarizeRevisions, summarizeThreads } from "@/lib/prototype-revisions"
 
 describe("extractUpdatedHtmlFromResponse", () => {
   it("returns null html when the response is plain conversation", () => {
@@ -49,5 +49,31 @@ describe("summarizeRevisions", () => {
       { id: "r1", version: 1, summary: "Initial", prompt: undefined, createdAt: "2026-01-01T00:00:00Z" },
     ])
     expect((out[0] as any).code).toBeUndefined()
+  })
+})
+
+describe("summarizeThreads", () => {
+  it("sorts chat threads newest-first and strips full messages", () => {
+    const out = summarizeThreads([
+      {
+        id: "t1",
+        title: "Older",
+        lastMessage: "hi",
+        updatedAt: "2026-01-01T00:00:00Z",
+        messageCount: 2,
+        messages: [{ id: "m1", content: "hi", role: "user", createdAt: "2026-01-01T00:00:00Z" }],
+      },
+      {
+        id: "t2",
+        title: "Newer",
+        lastMessage: "done",
+        updatedAt: "2026-01-02T00:00:00Z",
+        messageCount: 4,
+        messages: [],
+      },
+    ])
+
+    expect(out.map((t) => t.id)).toEqual(["t2", "t1"])
+    expect((out[0] as any).messages).toBeUndefined()
   })
 })

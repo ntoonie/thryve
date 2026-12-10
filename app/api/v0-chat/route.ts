@@ -7,21 +7,60 @@ import {
   loadPrototypeRecord,
   savePrototypeHistory,
   summarizeRevisions,
+  summarizeThreads,
   updatePrototypeCode,
   type PrototypeChatMessage,
+  type PrototypeChatThread,
   type PrototypeHistoryState,
   type PrototypeRecord,
 } from "@/lib/prototype-revisions"
 import { getClientIp, guardTextInput, rateLimit, sanitizeAndDetect } from "@/lib/security"
 
 interface V0ChatRequest {
-  action: "getHistory" | "sendMessage" | "createProject" | "updateProject" | "revertVersion" | "clearChat"
+  action:
+    | "getHistory"
+    | "sendMessage"
+    | "createProject"
+    | "updateProject"
+    | "revertVersion"
+    | "clearChat"
+    | "loadThread"
+    | "deleteThread"
   chatId?: string
   prototypeId?: string
   revisionId?: string
+  threadId?: string
   message?: string
   projectFiles?: { [key: string]: string }
   projectName?: string
+}
+
+function emptyHistoryState(): PrototypeHistoryState {
+  return { messages: [], threads: [], activeThreadId: null, revisions: [], currentRevisionId: null }
+}
+
+function getOrCreateActiveThread(
+  history: PrototypeHistoryState,
+  requestedThreadId: string | undefined,
+  fallbackTitle: string,
+  now: string,
+): PrototypeChatThread {
+  const targetId = requestedThreadId || history.activeThreadId
+  let thread = targetId ? history.threads.find((t) => t.id === targetId) : undefined
+  if (!thread) {
+    const id = targetId || `thread-${Date.now()}`
+    thread = {
+      id,
+      title: fallbackTitle,
+      lastMessage: "",
+      updatedAt: now,
+      messageCount: 0,
+      messages: [],
+    }
+    history.threads.unshift(thread)
+  }
+  history.activeThreadId = thread.id
+  return thread
 }
 
 function buildWelcomeMessage(prototype: PrototypeRecord | null, now: string): PrototypeChatMessage {
@@ -130,12 +169,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Sanitize & detect injection on string fields
-    const { data: body, issues } = sanitizeAndDetect(rawBody as any, ["message", "projectName", "prototypeId", "revisionId"])
+    const { data: body, issues } = sanitizeAndDetect(rawBody as any, [
+      "message",
+      "projectName",
+      "prototypeId",
+      "revisionId",
+      "threadId",
+    ])
     if (Object.values(issues).some((list) => list.some((i) => i.startsWith("injection:")))) {
       return NextResponse.json({ error: "Potential prompt injection detected", issues }, { status: 400 })
     }
 
-    const { chatId, message, projectFiles, projectName, prototypeId, revisionId } = body
+    const { chatId, message, projectFiles, projectName, prototypeId, revisionId, threadId } = body
 
     // Guard message text for actions that require it
     if (["sendMessage", "createProject", "updateProject"].includes(action)) {
@@ -150,17 +195,29 @@ export async function POST(request: NextRequest) {
     const prototype = supabase && targetId ? await loadPrototypeRecord(supabase, targetId) : null
 
     if (action === "getHistory") {
-      let history: PrototypeHistoryState = { messages: [], revisions: [], currentRevisionId: null }
+      let history: PrototypeHistoryState = emptyHistoryState()
       if (supabase && prototype) {
         history = await loadPrototypeHistory(supabase, prototype)
       }
 
+      const activeThread =
+        (threadId ? history.threads.find((t) => t.id === threadId) : null) ||
+        history.threads.find((t) => t.id === history.activeThreadId) ||
+        history.threads[0] ||
+        null
+
       const messages =
-        history.messages.length > 0 ? history.messages : [buildWelcomeMessage(prototype, now)]
+        activeThread && activeThread.messages.length > 0
+          ? activeThread.messages
+          : history.messages.length > 0
+            ? history.messages
+            : [buildWelcomeMessage(prototype, now)]
 
       return NextResponse.json({
         success: true,
         messages,
+        threads: summarizeThreads(history.threads),
+        activeThreadId: activeThread?.id || history.activeThreadId,
         revisions: summarizeRevisions(history.revisions),
         currentRevisionId: history.currentRevisionId,
         hasCodeContext: Boolean(prototype?.prototype_code),
@@ -173,14 +230,66 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "clearChat") {
+      let newThreadId = `thread-${Date.now()}`
+      let threadsSummary: any[] = []
       if (supabase && prototype) {
         const history = await loadPrototypeHistory(supabase, prototype)
+        history.activeThreadId = newThreadId
         history.messages = []
         await savePrototypeHistory(supabase, prototype.id, history)
+        threadsSummary = summarizeThreads(history.threads)
       }
       return NextResponse.json({
         success: true,
+        activeThreadId: newThreadId,
+        threads: threadsSummary,
         messages: [buildWelcomeMessage(prototype, now)],
+      })
+    }
+
+    if (action === "loadThread") {
+      if (!threadId) {
+        return NextResponse.json({ error: "threadId is required" }, { status: 400 })
+      }
+      if (!supabase || !prototype) {
+        return NextResponse.json({ error: "Prototype not found" }, { status: 404 })
+      }
+      const history = await loadPrototypeHistory(supabase, prototype)
+      const target = history.threads.find((t) => t.id === threadId)
+      if (!target) {
+        return NextResponse.json({ error: "Thread not found" }, { status: 404 })
+      }
+      history.activeThreadId = target.id
+      history.messages = target.messages
+      await savePrototypeHistory(supabase, prototype.id, history)
+
+      return NextResponse.json({
+        success: true,
+        activeThreadId: target.id,
+        threads: summarizeThreads(history.threads),
+        messages: target.messages.length > 0 ? target.messages : [buildWelcomeMessage(prototype, now)],
+      })
+    }
+
+    if (action === "deleteThread") {
+      if (!threadId) {
+        return NextResponse.json({ error: "threadId is required" }, { status: 400 })
+      }
+      if (!supabase || !prototype) {
+        return NextResponse.json({ error: "Prototype not found" }, { status: 404 })
+      }
+      const history = await loadPrototypeHistory(supabase, prototype)
+      history.threads = history.threads.filter((t) => t.id !== threadId)
+      const nextThread = history.threads[0] || null
+      history.activeThreadId = nextThread?.id || null
+      history.messages = nextThread?.messages || []
+      await savePrototypeHistory(supabase, prototype.id, history)
+
+      return NextResponse.json({
+        success: true,
+        activeThreadId: history.activeThreadId,
+        threads: summarizeThreads(history.threads),
+        messages: history.messages.length > 0 ? history.messages : [buildWelcomeMessage(prototype, now)],
       })
     }
 
@@ -219,17 +328,24 @@ export async function POST(request: NextRequest) {
       }
 
       history.currentRevisionId = targetRevision.id
-      history.messages.push(revertMsg)
+      const activeThread = getOrCreateActiveThread(history, threadId, prototype.title, now)
+      activeThread.messages.push(revertMsg)
+      activeThread.lastMessage = revertMsg.content.slice(0, 120)
+      activeThread.updatedAt = now
+      activeThread.messageCount = activeThread.messages.length
+      history.messages = activeThread.messages
       await savePrototypeHistory(supabase, prototype.id, history)
 
       return NextResponse.json({
         success: true,
         prototypeCodeUpdated: true,
         newDemoUrl: previewUrl,
+        threads: summarizeThreads(history.threads),
+        activeThreadId: history.activeThreadId,
         revisions: summarizeRevisions(history.revisions),
         currentRevisionId: history.currentRevisionId,
         message: revertMsg,
-        messages: history.messages,
+        messages: activeThread.messages,
         chat: {
           id: prototype.id,
           title: prototype.title,
@@ -242,13 +358,18 @@ export async function POST(request: NextRequest) {
       const prompt = body.message || message || ""
       console.log(`[Ask-Yve] Processing message (${prototype ? `prototype=${prototype.id}` : "general"}): "${prompt.substring(0, 80)}..."`)
 
-      let history: PrototypeHistoryState = { messages: [], revisions: [], currentRevisionId: null }
+      let history: PrototypeHistoryState = emptyHistoryState()
       if (supabase && prototype) {
         history = await loadPrototypeHistory(supabase, prototype)
       }
 
+      const activeThreadMessages =
+        (threadId ? history.threads.find((t) => t.id === threadId)?.messages : undefined) ??
+        history.threads.find((t) => t.id === history.activeThreadId)?.messages ??
+        history.messages
+
       const systemInstruction = buildPrototypeSystemInstruction(prototype)
-      const contents = buildGeminiContents(history.messages, prompt)
+      const contents = buildGeminiContents(activeThreadMessages, prompt)
 
       const aiResponse = await generateWithFallback(contents, systemInstruction, {
         temperature: 0.5,
@@ -315,7 +436,20 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        history.messages.push(userMsg, botMsg)
+        const targetThread = getOrCreateActiveThread(
+          history,
+          threadId,
+          prompt.length > 55 ? `${prompt.slice(0, 52)}...` : prompt,
+          now,
+        )
+        if (targetThread.messages.length === 0) {
+          targetThread.title = prompt.length > 55 ? `${prompt.slice(0, 52)}...` : prompt
+        }
+        targetThread.messages.push(userMsg, botMsg)
+        targetThread.lastMessage = botMsg.content.replace(/```[\s\S]*?```/g, "[Code Update]").slice(0, 120)
+        targetThread.updatedAt = botMsg.createdAt
+        targetThread.messageCount = targetThread.messages.length
+        history.messages = targetThread.messages
         await savePrototypeHistory(supabase, prototype.id, history)
       }
 
@@ -323,6 +457,8 @@ export async function POST(request: NextRequest) {
         success: true,
         prototypeCodeUpdated,
         newDemoUrl,
+        threads: summarizeThreads(history.threads),
+        activeThreadId: history.activeThreadId,
         revisions: summarizeRevisions(history.revisions),
         currentRevisionId: history.currentRevisionId,
         message: botMsg,

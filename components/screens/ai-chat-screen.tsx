@@ -55,47 +55,62 @@ interface ConversationHistory {
   messageCount: number
   context_type?: string
   context_id?: string
+  context_title?: string
 }
 
-// Client-side database functions (following trends pattern)
+async function getChatAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const supabase = createClient()
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+    if (session?.access_token) {
+      return { Authorization: `Bearer ${session.access_token}` }
+    }
+  } catch {
+    // Guest or unauthenticated fallback
+  }
+  return {}
+}
+
+// Persistent server-backed chat history (Supabase Storage via /api/ai-chat/history)
 async function saveMessageToSupabase(
   message: Message,
   conversationId: string,
   contextType?: string,
   contextId?: string,
+  contextTitle?: string,
 ): Promise<boolean> {
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for save operation:", userError?.message)
-      return false
-    }
-
-    // Detect if message has code blocks for consistent accordion display
     const hasCode = message.message_type === "bot" ? extractCodeBlocks(message.content).length > 0 : false
+    const authHeaders = await getChatAuthHeaders()
 
-    const { error } = await supabase.from("ai_messages").insert({
-      conversation_id: conversationId,
-      user_id: user.id,
-      context_type: contextType || "general",
-      context_id: contextId || null,
-      content: message.content,
-      message_type: message.message_type,
-      has_code: hasCode,
-      utility_version_id: message.utility_version_id || null, // Link to version if exists
+    const res = await fetch("/api/ai-chat/history", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        conversationId,
+        contextType: contextType || "general",
+        contextId: contextId || undefined,
+        contextTitle: contextTitle || undefined,
+        message: {
+          id: message.id,
+          content: message.content,
+          message_type: message.message_type,
+          created_at: message.created_at,
+          has_code: hasCode,
+          utility_version_id: message.utility_version_id || undefined,
+        },
+      }),
     })
 
-    if (error) {
-      console.error("[AI-Chat] Error saving message:", error)
+    if (!res.ok) {
+      console.error("[AI-Chat] Error saving message to /api/ai-chat/history:", res.status)
       return false
     }
-
-    console.log("[AI-Chat] Message saved successfully with has_code:", hasCode, "version_id:", message.utility_version_id)
     return true
   } catch (error) {
     console.error("[AI-Chat] Failed to save message:", error)
@@ -105,53 +120,14 @@ async function saveMessageToSupabase(
 
 async function loadConversationsFromSupabase(): Promise<ConversationHistory[]> {
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for load conversations:", userError?.message)
-      return []
-    }
-
-    const { data, error } = await supabase
-      .from("ai_messages")
-      .select("conversation_id, context_type, context_id, content, message_type, created_at")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
-
-    if (error) {
-      console.error("[AI-Chat] Error loading conversations:", error)
-      return []
-    }
-
-    // Group messages by conversation
-    const conversationMap = new Map<string, ConversationHistory>()
-
-    for (const message of data || []) {
-      if (!conversationMap.has(message.conversation_id)) {
-        conversationMap.set(message.conversation_id, {
-          id: message.conversation_id,
-          title: message.content.substring(0, 50) + "...",
-          lastMessage: message.content,
-          timestamp: message.created_at,
-          messageCount: 1,
-          context_type: message.context_type,
-          context_id: message.context_id,
-        })
-      } else {
-        const conv = conversationMap.get(message.conversation_id)!
-        conv.messageCount++
-        if (new Date(message.created_at) > new Date(conv.timestamp)) {
-          conv.lastMessage = message.content
-          conv.timestamp = message.created_at
-        }
-      }
-    }
-
-    return Array.from(conversationMap.values())
+    const authHeaders = await getChatAuthHeaders()
+    const res = await fetch("/api/ai-chat/history", {
+      headers: authHeaders,
+      cache: "no-store",
+    })
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data.conversations) ? data.conversations : []
   } catch (error) {
     console.error("[AI-Chat] Failed to load conversations:", error)
     return []
@@ -160,35 +136,19 @@ async function loadConversationsFromSupabase(): Promise<ConversationHistory[]> {
 
 async function loadMessagesFromSupabase(conversationId: string): Promise<Message[]> {
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for load messages:", userError?.message)
-      return []
-    }
-
-    const { data, error } = await supabase
-      .from("ai_messages")
-      .select("id, content, message_type, created_at, has_code, utility_version_id")
-      .eq("conversation_id", conversationId)
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: true })
-
-    if (error) {
-      console.error("[AI-Chat] Error loading messages:", error)
-      return []
-    }
-
-    return (data || []).map((msg) => ({
+    const authHeaders = await getChatAuthHeaders()
+    const res = await fetch(`/api/ai-chat/history?conversationId=${encodeURIComponent(conversationId)}`, {
+      headers: authHeaders,
+      cache: "no-store",
+    })
+    if (!res.ok) return []
+    const data = await res.json()
+    return (data.messages || []).map((msg: any) => ({
       id: msg.id,
       content: msg.content,
       message_type: msg.message_type,
       created_at: msg.created_at,
-      has_code: msg.has_code || false,
+      has_code: Boolean(msg.has_code),
       utility_version_id: msg.utility_version_id,
     }))
   } catch (error) {
@@ -377,35 +337,56 @@ export function AIChatScreen() {
   const [canScrollNext, setCanScrollNext] = useState(false)
 
   useEffect(() => {
-    loadConversationHistory()
+    let cancelled = false
 
-    const context = sessionStorage.getItem("ai-chat-context")
-    const explicitLoad = sessionStorage.getItem("ai-chat-explicit-load")
+    const initChat = async () => {
+      const conversations = await loadConversationsFromSupabase()
+      if (cancelled) return
+      setConversationHistory(conversations)
+      sessionStorage.setItem("ai-chat-history-cache", JSON.stringify(conversations))
+      sessionStorage.setItem("ai-chat-history-timestamp", Date.now().toString())
 
-    if (context) {
-      // Fresh context from trends/utilities/prototypes - start new chat with context
-      try {
-        const parsed = JSON.parse(context)
-        console.log("Loading fresh context:", parsed)
+      const context = sessionStorage.getItem("ai-chat-context")
+      const explicitLoad = sessionStorage.getItem("ai-chat-explicit-load")
 
-        setContextInfo(parsed)
-        resetToNewChat()
+      if (context) {
+        try {
+          const parsed = JSON.parse(context)
+          sessionStorage.removeItem("ai-chat-context")
+          setContextInfo(parsed)
 
-        // Clear context after loading
-        sessionStorage.removeItem("ai-chat-context")
-      } catch (e) {
-        console.error("Failed to parse context:", e)
+          // Auto-resume existing conversation for this analytics/trend item if one exists
+          const matching = conversations.find(
+            (c) => c.context_type === parsed.type && c.context_id && c.context_id === parsed.id,
+          )
+          if (matching) {
+            setCurrentConversationId(matching.id)
+            setIsInitialState(false)
+            await loadMessages(matching.id)
+          } else {
+            resetToNewChat()
+          }
+        } catch (e) {
+          console.error("Failed to parse context:", e)
+          resetToNewChat()
+        }
+      } else if (explicitLoad === "true") {
+        restoreConversation()
+        sessionStorage.removeItem("ai-chat-explicit-load")
+      } else {
         resetToNewChat()
       }
-    } else if (explicitLoad === "true") {
-      // User explicitly loaded a conversation - restore it
-      restoreConversation()
-      sessionStorage.removeItem("ai-chat-explicit-load")
-    } else {
-      // Default: start fresh new chat
-      resetToNewChat()
+    }
+
+    initChat()
+    return () => {
+      cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    persistConversationState()
+  }, [messages, currentConversationId, isInitialState])
 
   useEffect(() => {
     if (chatContainerRef.current) {
@@ -643,14 +624,22 @@ export function AIChatScreen() {
         setMessages((prev) => [...prev, streamingBotMessage])
         streamingBotMessageRef.current = streamingBotMessage
 
-        const response = await fetch("/api/ai-chat/trends", {
+        const priorHistory = messages.slice(0, messageIndex)
+        const endpoint = contextInfo?.type === "utility" ? "/api/ai-chat/utilities" : "/api/ai-chat-simple"
+        const payload =
+          contextInfo?.type === "utility"
+            ? { message: editingContent, conversationHistory: priorHistory.slice(-10), utilityContext: contextInfo }
+            : {
+                message: editingContent,
+                context_type: contextInfo?.type || "general",
+                context_info: contextInfo,
+                conversation_history: priorHistory.slice(-10),
+              }
+
+        const response = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "send_message",
-            conversation_id: currentConversationId,
-            message: editingContent,
-          }),
+          body: JSON.stringify(payload),
         })
 
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
@@ -658,7 +647,25 @@ export function AIChatScreen() {
         const data = await response.json()
         if (data.error) throw new Error(data.error)
 
-        await streamResponse(data.response)
+        const replyText = contextInfo?.type === "utility" ? data.message : data.response
+        await streamResponse(replyText)
+        if (currentConversationId && editedMessage) {
+          await saveMessageToSupabase(
+            { ...editedMessage, content: editingContent },
+            currentConversationId,
+            contextInfo?.type,
+            contextInfo?.id,
+            contextInfo?.title || contextInfo?.file_name,
+          )
+          await saveMessageToSupabase(
+            { ...streamingBotMessage, content: replyText, isStreaming: false },
+            currentConversationId,
+            contextInfo?.type,
+            contextInfo?.id,
+            contextInfo?.title || contextInfo?.file_name,
+          )
+          loadConversationHistory(true)
+        }
       } catch (error: any) {
         console.error("Error generating response for edited message:", error)
         handleResponseError()
@@ -733,8 +740,15 @@ export function AIChatScreen() {
       }
       setMessages((prev) => [...prev, userMessage])
 
-      // Save user message to database (client-side like trends)
-      await saveMessageToSupabase(userMessage, conversationId, contextInfo?.type, contextInfo?.id)
+      // Save user message to persistent chat history
+      await saveMessageToSupabase(
+        userMessage,
+        conversationId,
+        contextInfo?.type,
+        contextInfo?.id,
+        contextInfo?.title || contextInfo?.file_name,
+      )
+      loadConversationHistory(true)
 
       const loadingMessage: Message = {
         id: (Date.now() + 1).toString(),
@@ -955,12 +969,18 @@ export function AIChatScreen() {
       // Add bot message to state first (so it shows immediately)
       setMessages((prev) => [...prev, botMessage])
 
-      // Save bot message to database (client-side like trends)
-      await saveMessageToSupabase(botMessage, conversationId, contextInfo?.type, contextInfo?.id)
+      // Save bot message to persistent chat history
+      await saveMessageToSupabase(
+        botMessage,
+        conversationId,
+        contextInfo?.type,
+        contextInfo?.id,
+        contextInfo?.title || contextInfo?.file_name,
+      )
+      loadConversationHistory(true)
 
       if (isInitialState) {
         setIsInitialState(false)
-        loadConversationHistory(true)
       }
     } catch (error: any) {
       console.error("[AI-Chat] Error sending message:", error)
@@ -1034,42 +1054,48 @@ export function AIChatScreen() {
     if (conversation.context_type && conversation.context_id) {
       console.log("[AI-Chat] Restoring context for conversation:", conversation.context_type, conversation.context_id)
 
-      // For utility context, fetch the utility information
+      // For utility context, fetch the utility information via server API so both signed-in and guest sessions work
       if (conversation.context_type === "utility") {
         try {
-          const supabase = createClient()
-          const { data: utility, error } = await supabase
-            .from("utilities")
-            .select("*")
-            .eq("id", conversation.context_id)
-            .single()
+          const authHeaders = await getChatAuthHeaders()
+          const res = await fetch("/api/utilities", { headers: authHeaders, cache: "no-store" })
+          const data = res.ok ? await res.json() : null
+          const utility = (data?.utilities || []).find((u: any) => u.id === conversation.context_id)
 
-          if (!error && utility) {
-            console.log("[AI-Chat] Restored utility context:", utility)
+          if (utility) {
             setContextInfo({
               type: "utility",
               id: utility.id,
+              title: utility.file_name,
               file_name: utility.file_name,
               file_size: utility.file_size,
               status: utility.status,
               charts_count: utility.charts_count,
               generated_code: utility.generated_code,
               dashboard_url: utility.dashboard_url,
-              sandbox_id: utility.sandbox_id
+              sandbox_id: utility.sandbox_id,
             })
           } else {
-            console.warn("[AI-Chat] Could not restore utility context:", error)
-            setContextInfo(null)
+            setContextInfo({
+              type: "utility",
+              id: conversation.context_id,
+              title: conversation.context_title || "Analytics Dataset",
+              file_name: conversation.context_title || "Analytics Dataset",
+            })
           }
         } catch (error) {
           console.error("[AI-Chat] Error restoring utility context:", error)
-          setContextInfo(null)
+          setContextInfo({
+            type: "utility",
+            id: conversation.context_id,
+            title: conversation.context_title || "Analytics Dataset",
+          })
         }
       } else {
-        // For other context types, set basic context info
         setContextInfo({
           type: conversation.context_type,
-          id: conversation.context_id
+          id: conversation.context_id,
+          title: conversation.context_title,
         })
       }
     } else {
@@ -1091,14 +1117,14 @@ export function AIChatScreen() {
     if (!confirmDeleteId) return
 
     try {
-      const response = await fetch("/api/ai-chat/trends", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_conversation",
-          conversation_id: confirmDeleteId,
-        }),
-      })
+      const authHeaders = await getChatAuthHeaders()
+      const response = await fetch(
+        `/api/ai-chat/history?conversationId=${encodeURIComponent(confirmDeleteId)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        },
+      )
 
       if (response.ok) {
         // Remove from conversation history
@@ -1199,15 +1225,37 @@ export function AIChatScreen() {
                       <Button
                         onClick={() => handleLoadConversation(conversation)}
                         variant="ghost"
-                        className="w-full text-left justify-start p-4 text-gray-700 hover:bg-gray-100 min-h-[80px] border border-gray-200 rounded-lg max-w-[200px]"
+                        className={`w-full text-left justify-start p-3 text-gray-700 hover:bg-gray-100 min-h-[80px] border rounded-lg max-w-[205px] ${
+                          currentConversationId === conversation.id ? "border-red-300 bg-red-50/50" : "border-gray-200"
+                        }`}
                       >
-                        <div className="w-full overflow-hidden pr-8">
-                          <div className="font-medium text-sm leading-tight mb-2 truncate">{conversation.title}</div>
+                        <div className="w-full overflow-hidden pr-7">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                                conversation.context_type === "utility"
+                                  ? "bg-blue-100 text-blue-700"
+                                  : conversation.context_type === "trend"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-gray-100 text-gray-600"
+                              }`}
+                            >
+                              {conversation.context_type === "utility"
+                                ? "Analytics"
+                                : conversation.context_type === "trend"
+                                  ? "Trend"
+                                  : "Chat"}
+                            </span>
+                            {conversation.context_title && (
+                              <span className="text-[10px] text-gray-500 truncate">{conversation.context_title}</span>
+                            )}
+                          </div>
+                          <div className="font-medium text-sm leading-tight mb-1 truncate">{conversation.title}</div>
                           <div className="text-xs text-gray-500 leading-tight line-clamp-2 break-words">
                             {conversation.lastMessage}
                           </div>
-                          <div className="text-xs text-gray-400 mt-2">
-                            {new Date(conversation.timestamp).toLocaleDateString()}
+                          <div className="text-[11px] text-gray-400 mt-1.5">
+                            {new Date(conversation.timestamp).toLocaleDateString()} • {conversation.messageCount} msgs
                           </div>
                         </div>
                       </Button>

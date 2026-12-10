@@ -22,6 +22,8 @@ import {
   History,
   ChevronDown,
   ChevronUp,
+  MessageSquare,
+  Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -51,6 +53,14 @@ interface RevisionSummary {
   summary: string
   prompt?: string
   createdAt: string
+}
+
+interface ThreadSummary {
+  id: string
+  title: string
+  lastMessage: string
+  updatedAt: string
+  messageCount: number
 }
 
 interface FileAttachment {
@@ -125,8 +135,11 @@ const extractCodeBlocks = (content: string) => {
 
 export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatModalProps) {
   const [messages, setMessages] = useState<V0ChatMessage[]>([])
+  const [threads, setThreads] = useState<ThreadSummary[]>([])
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [revisions, setRevisions] = useState<RevisionSummary[]>([])
   const [currentRevisionId, setCurrentRevisionId] = useState<string | null>(null)
+  const [sidebarTab, setSidebarTab] = useState<"history" | "versions">("history")
   const [hasCodeContext, setHasCodeContext] = useState(false)
   const [chat, setChat] = useState<V0Chat | null>(null)
   const [input, setInput] = useState("")
@@ -195,6 +208,8 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
         }))
         setMessages(transformedMessages)
+        setThreads(data.threads || [])
+        setActiveThreadId(data.activeThreadId || null)
         setRevisions(data.revisions || [])
         setCurrentRevisionId(data.currentRevisionId || null)
         setHasCodeContext(Boolean(data.hasCodeContext))
@@ -202,6 +217,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         setIsInitialState(transformedMessages.length === 0)
       } else {
         setMessages([])
+        setThreads([])
         setRevisions([])
         setChat({ id: chatId, title: prototype.title })
         setIsInitialState(true)
@@ -312,6 +328,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           action: "sendMessage",
           chatId,
           prototypeId: prototype.id,
+          threadId: activeThreadId || undefined,
           message: content,
         }),
       })
@@ -341,6 +358,12 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           return [...withoutTemp, ...newMessages]
         })
 
+        if (Array.isArray(data.threads)) {
+          setThreads(data.threads)
+        }
+        if (data.activeThreadId) {
+          setActiveThreadId(data.activeThreadId)
+        }
         if (Array.isArray(data.revisions)) {
           setRevisions(data.revisions)
         }
@@ -398,12 +421,15 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           action: "revertVersion",
           chatId,
           prototypeId: prototype.id,
+          threadId: activeThreadId || undefined,
           revisionId: revision.id,
         }),
       })
 
       const data = await response.json()
       if (data.success) {
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        if (data.activeThreadId) setActiveThreadId(data.activeThreadId)
         if (Array.isArray(data.revisions)) setRevisions(data.revisions)
         if (data.currentRevisionId) setCurrentRevisionId(data.currentRevisionId)
         if (data.chat) setChat(data.chat)
@@ -437,6 +463,8 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
       const data = await response.json()
       if (data.success && Array.isArray(data.messages)) {
         setMessages(data.messages)
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setActiveThreadId(data.activeThreadId || null)
       } else {
         setMessages([])
         setIsInitialState(true)
@@ -448,6 +476,79 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
       setIsSidebarOpen(false)
     }
   }
+
+  const handleLoadThread = async (threadId: string) => {
+    try {
+      setIsLoading(true)
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "loadThread",
+          chatId,
+          prototypeId: prototype.id,
+          threadId,
+        }),
+      })
+      const data = await response.json()
+      if (data.success) {
+        setMessages(
+          (data.messages || []).map((msg: any) => ({
+            ...msg,
+            role: msg.role === "user" ? "user" : "assistant",
+            has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
+          })),
+        )
+        setActiveThreadId(data.activeThreadId || threadId)
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setIsInitialState(false)
+      }
+    } catch (error) {
+      console.error("[Ask-Yve] Error loading thread:", error)
+    } finally {
+      setIsLoading(false)
+      setIsSidebarOpen(false)
+    }
+  }
+
+  const handleDeleteThread = async (threadId: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    try {
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "deleteThread",
+          chatId,
+          prototypeId: prototype.id,
+          threadId,
+        }),
+      })
+      const data = await response.json()
+      if (data.success) {
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setActiveThreadId(data.activeThreadId || null)
+        if (Array.isArray(data.messages)) {
+          setMessages(
+            data.messages.map((msg: any) => ({
+              ...msg,
+              role: msg.role === "user" ? "user" : "assistant",
+              has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
+            })),
+          )
+        }
+      }
+    } catch (error) {
+      console.error("[Ask-Yve] Error deleting thread:", error)
+    }
+  }
+
+  const filteredThreads = threads.filter(
+    (t) =>
+      !searchQuery.trim() ||
+      t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      t.lastMessage.toLowerCase().includes(searchQuery.toLowerCase()),
+  )
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -484,7 +585,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         <div className="fixed inset-0 bg-black/10 backdrop-blur-sm z-40" onClick={() => setIsSidebarOpen(false)} />
       )}
 
-      {/* Left Sidebar: Version History & Revert */}
+      {/* Left Sidebar: Chat History & Version History / Revert */}
       <div
         className={`fixed left-0 top-0 h-full w-72 bg-white z-50 transform transition-transform duration-300 shadow-2xl border-r border-gray-200 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
@@ -493,81 +594,143 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         <div className="p-4 h-full flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <span className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
-              <History className="w-4 h-4 text-[#BE0E0E]" />
-              Prototype Versions
+              {sidebarTab === "history" ? (
+                <>
+                  <MessageSquare className="w-4 h-4 text-[#BE0E0E]" />
+                  Chat History
+                </>
+              ) : (
+                <>
+                  <History className="w-4 h-4 text-[#BE0E0E]" />
+                  Prototype Versions
+                </>
+              )}
             </span>
             <button onClick={() => setIsSidebarOpen(false)} className="p-1 hover:bg-gray-100 rounded">
               <X className="w-4 h-4 text-gray-500" />
             </button>
           </div>
 
-          <div className="relative mb-4">
+          <div className="relative mb-3">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search versions..."
+              placeholder={sidebarTab === "history" ? "Search chat history..." : "Search versions..."}
               className="pl-10 bg-gray-50 border border-gray-200 text-gray-900 placeholder:text-gray-500 focus:border-gray-400 rounded-lg w-full py-2"
             />
           </div>
 
           <Button
             onClick={handleClearChat}
-            className="w-full mb-4 bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200"
+            className="w-full mb-3 bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200"
             variant="outline"
           >
             <Plus className="w-4 h-4 mr-2" />
             New Chat (Keep Versions)
           </Button>
 
-          <div className="text-gray-700 text-xs uppercase tracking-wider mb-2 font-semibold">
-            Saved Revisions ({revisions.length})
+          {/* Sidebar Tab Toggle */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg mb-3">
+            <button
+              onClick={() => setSidebarTab("history")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors ${
+                sidebarTab === "history" ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              Chats ({threads.length})
+            </button>
+            <button
+              onClick={() => setSidebarTab("versions")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors ${
+                sidebarTab === "versions" ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              Versions ({revisions.length})
+            </button>
           </div>
+
           <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
-            {filteredRevisions.length === 0 ? (
+            {sidebarTab === "history" ? (
+              filteredThreads.length === 0 ? (
+                <div className="text-gray-500 text-sm text-center py-6">
+                  {searchQuery ? "No matching chats" : "No chat history yet"}
+                </div>
+              ) : (
+                filteredThreads.map((thread) => {
+                  const isActive = thread.id === activeThreadId
+                  return (
+                    <div
+                      key={thread.id}
+                      onClick={() => handleLoadThread(thread.id)}
+                      className={`p-3 rounded-lg border text-left cursor-pointer transition-colors group ${
+                        isActive ? "border-red-300 bg-red-50/70" : "border-gray-200 bg-white hover:bg-gray-50"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <span className="text-xs font-semibold text-gray-900 line-clamp-1">{thread.title}</span>
+                        <button
+                          onClick={(e) => handleDeleteThread(thread.id, e)}
+                          className="p-0.5 text-gray-400 hover:text-red-600 opacity-70 group-hover:opacity-100"
+                          title="Delete chat thread"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {thread.lastMessage && (
+                        <p className="text-xs text-gray-600 line-clamp-2">{thread.lastMessage}</p>
+                      )}
+                      <p className="text-[11px] text-gray-400 mt-1">
+                        {formatTimestamp(thread.updatedAt)} • {thread.messageCount} msgs
+                      </p>
+                    </div>
+                  )
+                })
+              )
+            ) : filteredRevisions.length === 0 ? (
               <div className="text-gray-500 text-sm text-center py-6">No saved revisions yet</div>
             ) : (
-              filteredRevisions.map((rev) => {
-                const isCurrent = rev.id === currentRevisionId
-                const isReverting = revertingId === rev.id
-                return (
-                  <div
-                    key={rev.id}
-                    className={`p-3 rounded-lg border text-left transition-colors ${
-                      isCurrent ? "border-red-300 bg-red-50/70" : "border-gray-200 bg-white hover:bg-gray-50"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-xs font-bold text-gray-900">v{rev.version}</span>
-                      {isCurrent ? (
-                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-green-100 text-green-700">
-                          Current
-                        </span>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={!!revertingId}
-                          onClick={() => handleRevertVersion(rev)}
-                          className="h-6 px-2 text-xs border-gray-300 text-gray-700 hover:bg-gray-100"
-                        >
-                          {isReverting ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <>
-                              <RotateCcw className="w-3 h-3 mr-1" />
-                              Revert
-                            </>
-                          )}
-                        </Button>
-                      )}
+                filteredRevisions.map((rev) => {
+                  const isCurrent = rev.id === currentRevisionId
+                  const isReverting = revertingId === rev.id
+                  return (
+                    <div
+                      key={rev.id}
+                      className={`p-3 rounded-lg border text-left transition-colors ${
+                        isCurrent ? "border-red-300 bg-red-50/70" : "border-gray-200 bg-white hover:bg-gray-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-bold text-gray-900">v{rev.version}</span>
+                        {isCurrent ? (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-green-100 text-green-700">
+                            Current
+                          </span>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!!revertingId}
+                            onClick={() => handleRevertVersion(rev)}
+                            className="h-6 px-2 text-xs border-gray-300 text-gray-700 hover:bg-gray-100"
+                          >
+                            {isReverting ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <>
+                                <RotateCcw className="w-3 h-3 mr-1" />
+                                Revert
+                              </>
+                            )}
+                          </Button>
+                        )}
+                      </div>
+                      <p className="text-xs text-gray-700 line-clamp-2">{rev.summary}</p>
+                      <p className="text-[11px] text-gray-400 mt-1">{formatTimestamp(rev.createdAt)}</p>
                     </div>
-                    <p className="text-xs text-gray-700 line-clamp-2">{rev.summary}</p>
-                    <p className="text-[11px] text-gray-400 mt-1">{formatTimestamp(rev.createdAt)}</p>
-                  </div>
-                )
-              })
-            )}
+                  )
+                })
+              )}
           </div>
         </div>
       </div>
@@ -616,7 +779,10 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setIsSidebarOpen(true)}
+                  onClick={() => {
+                    setSidebarTab("versions")
+                    setIsSidebarOpen(true)
+                  }}
                   className="hidden sm:inline-flex text-xs h-8"
                 >
                   <History className="h-3.5 w-3.5 mr-1" />

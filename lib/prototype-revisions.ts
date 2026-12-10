@@ -34,8 +34,19 @@ export interface PrototypeRevision {
   code: string
 }
 
+export interface PrototypeChatThread {
+  id: string
+  title: string
+  lastMessage: string
+  updatedAt: string
+  messageCount: number
+  messages: PrototypeChatMessage[]
+}
+
 export interface PrototypeHistoryState {
   messages: PrototypeChatMessage[]
+  threads: PrototypeChatThread[]
+  activeThreadId: string | null
   revisions: PrototypeRevision[]
   currentRevisionId: string | null
 }
@@ -92,6 +103,8 @@ export async function loadPrototypeHistory(
 ): Promise<PrototypeHistoryState> {
   let state: PrototypeHistoryState = {
     messages: [],
+    threads: [],
+    activeThreadId: null,
     revisions: [],
     currentRevisionId: null,
   }
@@ -103,8 +116,33 @@ export async function loadPrototypeHistory(
 
     if (!error && data) {
       const parsed = JSON.parse(await data.text())
+      const legacyMessages: PrototypeChatMessage[] = Array.isArray(parsed.messages) ? parsed.messages : []
+      let threads: PrototypeChatThread[] = Array.isArray(parsed.threads) ? parsed.threads : []
+      let activeThreadId: string | null = typeof parsed.activeThreadId === "string" ? parsed.activeThreadId : null
+
+      // Migrate legacy flat messages array into a thread automatically
+      if (threads.length === 0 && legacyMessages.length > 0) {
+        const firstUser = legacyMessages.find((m) => m.role === "user")
+        const lastMsg = legacyMessages[legacyMessages.length - 1]
+        const migratedId = `thread-${prototype.id.slice(0, 8)}`
+        threads = [
+          {
+            id: migratedId,
+            title: firstUser ? firstUser.content.slice(0, 60) : prototype.title,
+            lastMessage: lastMsg?.content.replace(/```[\s\S]*?```/g, "[Code Update]").slice(0, 120) || "",
+            updatedAt: lastMsg?.createdAt || new Date().toISOString(),
+            messageCount: legacyMessages.length,
+            messages: legacyMessages,
+          },
+        ]
+        activeThreadId = migratedId
+      }
+
+      const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null
       state = {
-        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+        messages: activeThread ? activeThread.messages : legacyMessages,
+        threads,
+        activeThreadId: activeThread?.id || activeThreadId,
         revisions: Array.isArray(parsed.revisions) ? parsed.revisions : [],
         currentRevisionId: typeof parsed.currentRevisionId === "string" ? parsed.currentRevisionId : null,
       }
@@ -172,6 +210,13 @@ export async function updatePrototypeCode(
     return { previewUrl: previewPath, error: error.message }
   }
   return { previewUrl: `${previewPath}?v=${Date.now()}` }
+}
+
+/** Summarize chat threads newest-first without full message/HTML payloads for sidebar display. */
+export function summarizeThreads(threads: PrototypeChatThread[]) {
+  return [...threads]
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map(({ messages: _messages, ...summary }) => summary)
 }
 
 /**
