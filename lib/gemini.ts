@@ -1,17 +1,24 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 
 // Active Gemini models verified for Google AI Studio API
-export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-lite-latest"
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash"
 export const ACTIVE_GEMINI_MODELS = [
   DEFAULT_GEMINI_MODEL,
-  "gemini-flash-lite-latest",
-  "gemini-2.5-flash-lite",
-  "gemini-flash-latest",
-  "gemini-2.5-flash",
   "gemini-3.5-flash",
+  "gemini-flash-lite-latest",
   "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
+  "gemini-flash-latest",
+  "gemini-3.6-flash",
+  "gemini-3.7-flash",
 ]
+
+/**
+ * Returns deduplicated candidate models in priority order, optionally putting a preferred model first.
+ */
+export function getCandidateModels(preferredModel?: string): string[] {
+  const list = preferredModel ? [preferredModel, ...ACTIVE_GEMINI_MODELS] : ACTIVE_GEMINI_MODELS
+  return Array.from(new Set(list.filter(Boolean)))
+}
 
 export function getGeminiClient(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY
@@ -32,11 +39,12 @@ export async function generateWithFallback(
     maxOutputTokens?: number
     topP?: number
     responseMimeType?: string
+    preferredModel?: string
   } = {}
 ): Promise<string> {
   const genAI = getGeminiClient()
   // Unique models to try in priority order
-  const modelsToTry = Array.from(new Set(ACTIVE_GEMINI_MODELS))
+  const modelsToTry = getCandidateModels(config.preferredModel)
 
   let lastError: any = null
 
@@ -78,7 +86,7 @@ export async function searchWithGoogleGrounding(
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) throw new Error("GEMINI_API_KEY is required for search grounding")
 
-  const modelsToTry = Array.from(new Set(ACTIVE_GEMINI_MODELS))
+  const modelsToTry = getCandidateModels()
 
   for (const model of modelsToTry) {
     try {

@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   calls: [] as any[],
   responseText: "Yve reply",
   error: null as Error | null,
+  failingModels: new Set<string>(),
 }))
 
 vi.mock("@google/generative-ai", () => ({
@@ -14,6 +15,7 @@ vi.mock("@google/generative-ai", () => ({
       return {
         generateContent: async (input: any) => {
           state.calls.push({ model: config.model, input })
+          if (state.failingModels.has(config.model)) throw new Error("503 Service Unavailable")
           if (state.error) throw state.error
           return { response: { text: () => state.responseText } }
         },
@@ -32,6 +34,7 @@ beforeEach(() => {
   state.calls.length = 0
   state.responseText = "Yve reply"
   state.error = null
+  state.failingModels.clear()
   vi.stubEnv("GEMINI_API_KEY", "test-key")
 })
 
@@ -105,5 +108,17 @@ describe("POST /api/ai-chat-simple", () => {
 
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: "Internal server error" })
+  })
+
+  it("falls back to the next active model when the first model fails", async () => {
+    const firstModel = (await import("@/lib/gemini")).getCandidateModels()[0]
+    state.failingModels.add(firstModel)
+
+    const res = await POST(postRequest({ message: "hi" }))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ response: "Yve reply", success: true })
+    expect(state.calls.length).toBeGreaterThanOrEqual(2)
+    expect(state.calls[0].model).toBe(firstModel)
   })
 })

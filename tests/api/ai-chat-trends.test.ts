@@ -132,6 +132,25 @@ describe("POST /api/ai-chat/trends", () => {
       expect(trendQuery?.chain).toContainEqual({ method: "eq", args: ["id", "trend-1"] })
     })
 
+    it("falls back to the next Gemini model on 503", async () => {
+      supabaseMock.setUser(user)
+      registerMessages()
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 503, text: async () => "Service Unavailable" })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ candidates: [{ content: { parts: [{ text: "Fallback reply" }] } }] }),
+        })
+      vi.stubGlobal("fetch", fetchMock)
+
+      const res = await POST(postRequest({ action: "create_chat", first_message: "Hi Yve" }))
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({ response: "Fallback reply", success: true })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
     it("returns 500 when the first message cannot be stored", async () => {
       supabaseMock.setUser(user)
       registerMessages({ insertError: { message: "denied" } })

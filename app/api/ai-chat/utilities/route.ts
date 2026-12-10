@@ -2,9 +2,10 @@
 import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
 import { guardTextInput, sanitizeString } from "@/lib/security"
+import { getCandidateModels } from "@/lib/gemini"
 
-// Use higher-capacity model for code generation, can be overridden via env
-const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || process.env.GEMINI_MODEL || "gemini-flash-latest"
+// Use higher-capacity model first for code generation, falling back across active models if overloaded
+const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash"
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
@@ -27,22 +28,44 @@ function needsContinuation(code: string | null | undefined) {
   return false
 }
 
-async function generateWithContinuation(modelName: string, prompt: string, existingCode?: string) {
-  const model = genAI.getGenerativeModel({
-    model: modelName,
-    generationConfig: {
-      temperature: 0.65,
-    },
-  })
+async function generateWithContinuation(preferredModel: string, prompt: string, existingCode?: string) {
+  const modelsToTry = getCandidateModels(preferredModel)
 
   const fullResponses: string[] = []
   let attempt = 0
   let assembledCode: string | undefined
+  let currentPrompt = prompt
+  let usedModel = preferredModel
 
   while (attempt < 3) {
     attempt++
-    const result = await model.generateContent(prompt)
-    const response = result.response.text()
+    let response = ""
+    let lastErr: any = null
+
+    for (const modelName of modelsToTry) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: {
+            temperature: 0.65,
+          },
+        })
+        const result = await model.generateContent(currentPrompt)
+        response = result.response.text()
+        if (response) {
+          usedModel = modelName
+          break
+        }
+      } catch (err: any) {
+        console.warn(`[Utilities-AI] Attempt with model ${modelName} failed:`, err?.message || err)
+        lastErr = err
+      }
+    }
+
+    if (!response) {
+      throw lastErr || new Error("All Gemini models failed to respond")
+    }
+
     fullResponses.push(response)
 
     // Try to extract latest python block (prefer the longest)
@@ -55,12 +78,11 @@ async function generateWithContinuation(modelName: string, prompt: string, exist
 
     // Build continuation prompt focusing on remaining code
     const partialTail = (assembledCode || "").slice(-1200)
-    const continuationPrompt = `The previous response did not include the sentinel '${CODE_SENTINEL}'. Continue ONLY the remaining Python Streamlit dashboard code starting exactly where it left off. \nDo NOT repeat earlier lines already provided. \nOutput ONLY a single \n\n\`\`\`python\n...code...\n\`\`\` block that when concatenated to prior code forms the full program ending with '${CODE_SENTINEL}'. \nTail already have (DO NOT repeat):\n${partialTail}`
-    prompt = continuationPrompt
+    currentPrompt = `The previous response did not include the sentinel '${CODE_SENTINEL}'. Continue ONLY the remaining Python Streamlit dashboard code starting exactly where it left off. \nDo NOT repeat earlier lines already provided. \nOutput ONLY a single \n\n\`\`\`python\n...code...\n\`\`\` block that when concatenated to prior code forms the full program ending with '${CODE_SENTINEL}'. \nTail already have (DO NOT repeat):\n${partialTail}`
   }
 
   const combined = fullResponses.join("\n\n")
-  return { raw: combined, assembledCode }
+  return { raw: combined, assembledCode, usedModel }
 }
 
 export async function POST(request: NextRequest) {
@@ -266,11 +288,11 @@ ${conversationContext}
 
 Current user message: ${message}`
 
-        const { raw, assembledCode } = await generateWithContinuation(UTILITIES_MODEL, systemPrompt, existingCode)
+    const { raw, assembledCode, usedModel } = await generateWithContinuation(UTILITIES_MODEL, systemPrompt, existingCode)
     const response = raw
 
     console.log("[Utilities-AI] Generated response length:", response.length, {
-      model: UTILITIES_MODEL,
+      model: usedModel,
       hasAssembledCode: !!assembledCode,
       assembledCodeLength: assembledCode?.length,
       hasSentinel: assembledCode?.includes(CODE_SENTINEL),
@@ -303,7 +325,7 @@ Current user message: ${message}`
       message: finalMessage,
       isCodeRevision,
       hasUpdatedCode: isCodeRevision,
-      model: UTILITIES_MODEL,
+      model: usedModel,
       sentinel: CODE_SENTINEL,
       complete: !needsContinuation(assembledCode),
     })

@@ -1,6 +1,41 @@
 import { createClient } from "@/lib/supabase"
+import { getCandidateModels } from "@/lib/gemini"
 import { guardTextInput, sanitizeString } from "@/lib/security"
 import type { NextRequest } from "next/server"
+
+/** Calls Gemini REST generateContent or streamGenerateContent with automatic model fallback. */
+async function fetchGeminiWithFallback(
+  mode: "generateContent" | "streamGenerateContent",
+  apiKey: string,
+  payload: unknown,
+): Promise<Response> {
+  const modelsToTry = getCandidateModels()
+  const query = mode === "streamGenerateContent" ? `alt=sse&key=${encodeURIComponent(apiKey)}` : `key=${encodeURIComponent(apiKey)}`
+  let lastResponse: Response | null = null
+  let lastError: unknown = null
+
+  for (const activeModel of modelsToTry) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:${mode}?${query}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      )
+      if (res.ok) return res
+      lastResponse = res
+      console.warn(`[Trends-AI] Model ${activeModel} (${mode}) returned ${res.status}, trying fallback...`)
+    } catch (err) {
+      lastError = err
+      console.warn(`[Trends-AI] Model ${activeModel} (${mode}) failed:`, err)
+    }
+  }
+
+  if (lastResponse) return lastResponse
+  throw lastError || new Error("All Gemini models failed to respond")
+}
 
 export const maxDuration = 30
 
@@ -369,22 +404,14 @@ Use this context to provide relevant insights about this prototype and its devel
           parts: [{ text: userMessage }],
         })
 
-        const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:streamGenerateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: contents,
-              generationConfig: {
-                temperature: 0.7,
-                topP: 0.9,
-                maxOutputTokens: 1000,
-              },
-            }),
+        const response = await fetchGeminiWithFallback("streamGenerateContent", GEMINI_API_KEY, {
+          contents: contents,
+          generationConfig: {
+            temperature: 0.7,
+            topP: 0.9,
+            maxOutputTokens: 2048,
           },
-        )
+        })
 
         if (!response.ok) {
           throw new Error(`Gemini API error: ${response.status}`)
@@ -617,22 +644,14 @@ The current discussion is about the "${contextInfo.title}" prototype. Use this c
 
     console.log("Making request to Gemini API with", contents.length, "messages")
 
-    const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: contents,
-          generationConfig: {
-            temperature: 0.7,
-            topP: 0.9,
-            maxOutputTokens: 1000,
-          },
-        }),
+    const response = await fetchGeminiWithFallback("generateContent", GEMINI_API_KEY, {
+      contents: contents,
+      generationConfig: {
+        temperature: 0.7,
+        topP: 0.9,
+        maxOutputTokens: 2048,
       },
-    )
+    })
 
     console.log("Gemini API response status:", response.status)
 

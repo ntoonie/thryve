@@ -1,9 +1,7 @@
-import { GoogleGenerativeAI } from "@google/generative-ai"
+import { generateWithFallback } from "@/lib/gemini"
 import { guardTextInput, sanitizeString } from "@/lib/security"
 
 export const maxDuration = 30
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
 export async function POST(request: Request) {
   try {
@@ -111,20 +109,11 @@ The current discussion is about the "${safeContextInfo.title}" prototype. Use th
       parts: [{ text: safeMessage }],
     })
 
-    const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-    const model = genAI.getGenerativeModel({ model: activeModel })
-
-    const result = await model.generateContent({
-      contents: contents,
-      generationConfig: {
-        temperature: 0.7,
-        topP: 0.9,
-        maxOutputTokens: 1000,
-      },
+    const text = await generateWithFallback(contents, undefined, {
+      temperature: 0.7,
+      topP: 0.9,
+      maxOutputTokens: 2048,
     })
-
-    const response = await result.response
-    const text = response.text()
 
     console.log("[AI-Chat-Simple] AI response generated successfully")
 
