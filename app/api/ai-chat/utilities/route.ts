@@ -1,11 +1,18 @@
 // Code-aware AI Chat API specifically for utilities
 import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
+import { guardTextInput, sanitizeString } from "@/lib/security"
+import {
+  getCandidateModels,
+  getGeminiClient,
+  getHealthyGeminiApiKeys,
+  isQuotaOrAuthError,
+  markKeyQuotaExceeded,
+  markModelUnhealthy,
+} from "@/lib/gemini"
 
-// Use higher-capacity model for code generation, can be overridden via env
-const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || process.env.GEMINI_MODEL || "gemini-flash-latest"
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
+// Use fast active model unless explicitly overridden via GEMINI_UTILITIES_MODEL
+const UTILITIES_MODEL = process.env.GEMINI_UTILITIES_MODEL || undefined
 
 // Sentinel to verify full code reception
 const CODE_SENTINEL = "# END_OF_CODE" as const
@@ -26,22 +33,68 @@ function needsContinuation(code: string | null | undefined) {
   return false
 }
 
-async function generateWithContinuation(modelName: string, prompt: string, existingCode?: string) {
-  const model = genAI.getGenerativeModel({
-    model: modelName,
-    generationConfig: {
-      temperature: 0.65,
-    },
-  })
+async function generateWithContinuation(preferredModel: string | undefined, prompt: string, existingCode?: string) {
+  const modelsToTry = getCandidateModels(preferredModel)
+  const configuredKeys = getHealthyGeminiApiKeys()
+  const keysToTry = configuredKeys.length > 0 ? configuredKeys : process.env.VITEST ? ["test-key"] : []
+  if (keysToTry.length === 0) {
+    throw new Error("GEMINI_API_KEY is not configured")
+  }
 
   const fullResponses: string[] = []
   let attempt = 0
   let assembledCode: string | undefined
+  let currentPrompt = prompt
+  let usedModel = modelsToTry[0] || "gemini-3.5-flash-lite"
 
   while (attempt < 3) {
     attempt++
-    const result = await model.generateContent(prompt)
-    const response = result.response.text()
+    let response = ""
+    let lastErr: any = null
+
+    for (let keyIdx = 0; keyIdx < keysToTry.length && !response; keyIdx++) {
+      const apiKey = keysToTry[keyIdx]
+      const client = new GoogleGenerativeAI(apiKey)
+
+      for (const modelName of modelsToTry) {
+        try {
+          const model = client.getGenerativeModel({
+            model: modelName,
+            generationConfig: {
+              temperature: 0.65,
+            },
+          })
+          const generatePromise = model.generateContent(currentPrompt)
+          const result = process.env.VITEST
+            ? await generatePromise
+            : await Promise.race([
+                generatePromise,
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new Error(`Utilities-AI model ${modelName} timed out`)), 20_000)
+                ),
+              ])
+          response = result.response.text()
+          if (response) {
+            usedModel = modelName
+            break
+          }
+        } catch (err: any) {
+          lastErr = err
+          if (isQuotaOrAuthError(err)) {
+            markKeyQuotaExceeded(apiKey)
+            console.warn(`[Utilities-AI] Key #${keyIdx + 1} hit quota/auth on ${modelName}; rotating key...`)
+            break
+          }
+          markModelUnhealthy(modelName)
+          console.warn(`[Utilities-AI] Attempt with model ${modelName} failed:`, err?.message || err)
+        }
+      }
+    }
+
+    if (!response) {
+      throw lastErr || new Error("All Gemini models failed to respond")
+    }
+
     fullResponses.push(response)
 
     // Try to extract latest python block (prefer the longest)
@@ -50,22 +103,55 @@ async function generateWithContinuation(modelName: string, prompt: string, exist
       assembledCode = blocks.sort((a, b) => b.length - a.length)[0]
     }
 
+    // Stop immediately on conversational replies that did not emit any code block
+    if (!blocks.length && !response.includes("```")) break
+
     if (!needsContinuation(assembledCode)) break
 
     // Build continuation prompt focusing on remaining code
     const partialTail = (assembledCode || "").slice(-1200)
-    const continuationPrompt = `The previous response did not include the sentinel '${CODE_SENTINEL}'. Continue ONLY the remaining Python Streamlit dashboard code starting exactly where it left off. \nDo NOT repeat earlier lines already provided. \nOutput ONLY a single \n\n\`\`\`python\n...code...\n\`\`\` block that when concatenated to prior code forms the full program ending with '${CODE_SENTINEL}'. \nTail already have (DO NOT repeat):\n${partialTail}`
-    prompt = continuationPrompt
+    currentPrompt = `The previous response did not include the sentinel '${CODE_SENTINEL}'. Continue ONLY the remaining Python Streamlit dashboard code starting exactly where it left off. \nDo NOT repeat earlier lines already provided. \nOutput ONLY a single \n\n\`\`\`python\n...code...\n\`\`\` block that when concatenated to prior code forms the full program ending with '${CODE_SENTINEL}'. \nTail already have (DO NOT repeat):\n${partialTail}`
   }
 
   const combined = fullResponses.join("\n\n")
-  return { raw: combined, assembledCode }
+  return { raw: combined, assembledCode, usedModel }
 }
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { message, conversationHistory, utilityContext, action } = body
+    const { action } = body
+    let { message, conversationHistory, utilityContext } = body
+
+    const isLegacyChatAction = action === "create-chat" || action === "send-message"
+    if (action !== "deploy_version" && (!isLegacyChatAction || message !== undefined)) {
+      const guarded = guardTextInput({
+        value: message,
+        fieldName: "message",
+        maxLength: 5000,
+        allowEmpty: isLegacyChatAction,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return NextResponse.json({ error: guarded.error }, { status: 400 })
+      message = guarded.value
+      body.message = message
+    }
+
+    if (utilityContext && typeof utilityContext === "object") {
+      utilityContext = { ...utilityContext }
+      for (const field of ["file_name", "file_size", "status"] as const) {
+        if (typeof utilityContext[field] === "string") {
+          utilityContext[field] = sanitizeString(utilityContext[field], { maxLength: 5000 })
+        }
+      }
+    }
+
+    if (Array.isArray(conversationHistory)) {
+      conversationHistory = conversationHistory.map((historyMessage: any) => ({
+        ...historyMessage,
+        content: sanitizeString(historyMessage?.content, { maxLength: 5000 }),
+      }))
+    }
 
     console.log("[Utilities-AI] Processing code-aware request:", {
       action,
@@ -152,7 +238,9 @@ export async function POST(request: NextRequest) {
 
     // For code-aware functionality, we'll work with the data passed from the client
     // since client-side has proper authentication context
-    let existingCode = utilityContext?.generated_code || null
+    let existingCode = typeof utilityContext?.generated_code === "string"
+      ? sanitizeString(utilityContext.generated_code, { maxLength: 200_000 })
+      : utilityContext?.generated_code || null
     
     console.log("[Utilities-AI] Using client-provided context:", {
       hasGeneratedCode: !!existingCode,
@@ -166,8 +254,11 @@ export async function POST(request: NextRequest) {
       ?.map((msg: any) => `${msg.message_type === "user" ? "User" : "Assistant"}: ${msg.content}`)
       ?.join("\n") || ""
 
+    const isHtmlCode = Boolean(existingCode && (/<html/i.test(existingCode) || /<!doctype/i.test(existingCode)))
+    const existingFenceLang = isHtmlCode ? "html" : "python"
+
     // Create code-aware system prompt
-    const systemPrompt = `You are Yve, an expert data analysis and dashboard development assistant. You are helping users with their uploaded data files and Streamlit dashboard code.
+    const systemPrompt = `You are Yve, an expert data analysis and dashboard assistant. You are helping users understand their uploaded datasets and customize their interactive dashboards.
 
 CURRENT CONTEXT:
 ${utilityContext ? `
@@ -179,83 +270,48 @@ ${utilityContext ? `
 ` : 'No specific utility context'}
 
 ${existingCode ? `
-EXISTING DASHBOARD CODE (ANALYZE THIS FOR REVISIONS):
-\`\`\`python
-${existingCode}
+EXISTING DASHBOARD CODE (ANALYZE THIS FOR QUESTIONS OR REVISIONS):
+\`\`\`${existingFenceLang}
+${existingCode.slice(0, 60000)}
 \`\`\`
 
-This is the current Streamlit dashboard code for the file "${utilityContext?.file_name}". When the user asks for modifications, you must:
-1. ANALYZE the existing code above
-2. UNDERSTAND what it currently does
-3. MAKE the requested changes while preserving working functionality
-4. PROVIDE the complete updated code
+This is the current dashboard code for the file "${utilityContext?.file_name}".
 ` : `
 NO EXISTING CODE FOUND - This utility may not have generated dashboard code yet.
 If the user asks for code modifications, explain that you need the dashboard to be generated first.
 `}
 
-CRITICAL INSTRUCTIONS (STRICT - NO EXCEPTIONS):
-- You are analyzing dashboard code for data visualizations and can make improvements.
-- When user asks for code modifications, FIRST analyze the EXISTING CODE above.
-- For code revision requests, START response with exactly: "Your request has been revised! Here's the updated dashboard code:" (no extra text before it).
-- RETURN the ENTIRE updated Streamlit script inside ONE single fenced code block like:
-  (triple backticks)python
-  ...full code...
-  ${CODE_SENTINEL}
-  (triple backticks)
-- The code must end with the sentinel line: ${CODE_SENTINEL}
-- Preserve working logic; modify only requested aspects (layout, visuals, metrics, etc.).
-- Keep imports consolidated at top; remove unused imports.
-- Avoid explanatory prose outside the single code block unless user explicitly asks for explanation.
-- If the user request is NOT a code change, answer normally (no code block) but keep concise.
-- NEVER output partial code; ensure final line includes ${CODE_SENTINEL}.
-
-ANTI-LAZINESS REQUIREMENTS (ABSOLUTELY MANDATORY):
-- NEVER be lazy or cut corners when providing code revisions
-- ALWAYS provide the COMPLETE, FULL code even if it seems repetitive or duplicate
-- NEVER use placeholders like "... (rest of code remains the same)" or "... (existing code continues)"
-- NEVER omit any part of the code, no matter how large or repetitive it may seem
-- If the existing code is 500 lines, your revised code should also be complete (not shortened)
-- You MUST include every single line of code, every import, every function, every variable
-- Even if only one small change was requested, provide the ENTIRE updated file
-- The user expects to receive a complete, runnable Python file that they can use immediately
-- Repetition and duplication of code is REQUIRED and EXPECTED - do not try to shorten it
-- If you feel tempted to say "keep the existing code" or use ellipsis (...), DON'T - write it all out
-
-ROBUSTNESS:
-- If original code is very long and you must refactor, you may modularize but still provide one file.
-- Ensure all variables referenced are defined.
-- Prefer idempotent changes.
+CRITICAL INSTRUCTIONS:
+- If the user is asking a QUESTION (e.g., whether you have context, what columns exist, what insights the data shows) and NOT asking to modify code: answer concisely and accurately in plain markdown WITHOUT outputting any code blocks.
+- ONLY when the user explicitly asks to modify, add, change, or fix the dashboard code:
+  1. Start your response with: "Your request has been revised! Here's the updated dashboard code:"
+  2. Return the complete updated code inside ONE single fenced block ending with the sentinel line: ${CODE_SENTINEL}
+  3. Never use ellipsis or omit sections.
 
 Previous conversation:
 ${conversationContext}
 
 Current user message: ${message}`
 
-        const { raw, assembledCode } = await generateWithContinuation(UTILITIES_MODEL, systemPrompt, existingCode)
+    const { raw, assembledCode, usedModel } = await generateWithContinuation(UTILITIES_MODEL, systemPrompt, existingCode)
     const response = raw
 
     console.log("[Utilities-AI] Generated response length:", response.length, {
-      model: UTILITIES_MODEL,
+      model: usedModel,
       hasAssembledCode: !!assembledCode,
       assembledCodeLength: assembledCode?.length,
       hasSentinel: assembledCode?.includes(CODE_SENTINEL),
     })
 
     // Check if this is a code revision response
-    const lowerMsg = (message || "").toLowerCase()
     const isCodeRevision =
       /your request has been revised/i.test(response) ||
       response.includes("```python") ||
-      lowerMsg.includes("modify") ||
-      lowerMsg.includes("change") ||
-      lowerMsg.includes("improve") ||
-      lowerMsg.includes("update") ||
-      lowerMsg.includes("refactor")
+      response.includes("```html")
 
     // If code revision but sentinel missing, append a warning (client may optionally request continuation)
     let finalMessage = response
-    if (isCodeRevision && (!assembledCode || !assembledCode.includes(CODE_SENTINEL))) {
+    if (isCodeRevision && response.includes("```") && (!assembledCode || !assembledCode.includes(CODE_SENTINEL))) {
       finalMessage += `\n\n(Note: The code may have been truncated before the sentinel ${CODE_SENTINEL}. You can ask: 'Continue the missing tail of the code ending with ${CODE_SENTINEL}' to retrieve the remainder.)`
     }
 
@@ -269,7 +325,7 @@ Current user message: ${message}`
       message: finalMessage,
       isCodeRevision,
       hasUpdatedCode: isCodeRevision,
-      model: UTILITIES_MODEL,
+      model: usedModel,
       sentinel: CODE_SENTINEL,
       complete: !needsContinuation(assembledCode),
     })

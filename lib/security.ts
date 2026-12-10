@@ -30,9 +30,9 @@ export interface InjectionDetectionResult {
 }
 
 const injectionPatterns: RegExp[] = [
-  /ignore (all|any|previous|earlier) (instructions|directives)/i,
-  /disregard (the )?(above|previous)/i,
-  /forget (the )?(previous|above) (instructions|prompt)/i,
+  /ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous\s+|earlier\s+|prior\s+)?(?:instructions|directives|prompts?)/i,
+  /disregard\s+(?:the\s+|all\s+|any\s+)?(?:above|previous|earlier|prior)/i,
+  /forget\s+(?:the\s+|all\s+|any\s+)?(?:previous|above|earlier|prior)\s+(?:instructions|prompt)/i,
   /you are now (?:an?|the)?/i,
   /begin (system|new) prompt/i,
   /override (?:the )?rules/i,
@@ -106,16 +106,25 @@ export function getClientIp(req: NextRequest): string {
 export function guardTextInput({
   value,
   fieldName,
-  maxLength = 4000,
+  maxLength = 5000,
   allowEmpty = false,
   detectInjection = true,
+  rejectOverLimit = false,
 }: {
   value: unknown
   fieldName: string
   maxLength?: number
   allowEmpty?: boolean
   detectInjection?: boolean
+  /** Return an error instead of silently truncating input longer than maxLength. */
+  rejectOverLimit?: boolean
 }): { ok: true; value: string } | { ok: false; error: string; injection?: InjectionDetectionResult } {
+  if (rejectOverLimit) {
+    const full = sanitizeString(value, { maxLength: Number.MAX_SAFE_INTEGER })
+    if (full.length > maxLength) {
+      return { ok: false, error: `${fieldName} exceeds the maximum length of ${maxLength} characters` }
+    }
+  }
   const sanitized = sanitizeString(value, { maxLength })
   if (!allowEmpty && !sanitized) return { ok: false, error: `${fieldName} is required` }
   if (detectInjection && sanitized) {

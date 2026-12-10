@@ -3,8 +3,10 @@
 import { useEffect, useState, useCallback, useRef } from "react"
 import useEmblaCarousel from "embla-carousel-react"
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
+import { toast } from "sonner"
 import { NewsModal } from "./news-modal"
 import { supabase } from "@/lib/supabase"
+import { getCachedNews, isBrowserOnline, saveCachedNews } from "@/lib/offline-cache"
 
 type NewsItem = {
   id?: string // Added id field for Supabase
@@ -168,8 +170,8 @@ function formatNewsDate(dateString: string): string {
 }
 
 export function NewsSection() {
-  const [items, setItems] = useState<NewsItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const [items, setItems] = useState<NewsItem[]>(() => getCachedNews()?.items?.slice(0, 6) || [])
+  const [loading, setLoading] = useState<boolean>(() => !(getCachedNews()?.items?.length))
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
@@ -182,10 +184,16 @@ export function NewsSection() {
     slidesToScroll: 1,
   })
 
-  const fetchLiveNews = useCallback(async () => {
+  const fetchLiveNews = useCallback(async (isManual = false) => {
+    if (!isBrowserOnline()) {
+      if (isManual) toast.info("You are offline — showing saved news.")
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
     try {
       setRefreshing(true)
-      const res = await fetch("/api/news")
+      const res = await fetch(`/api/news?ts=${Date.now()}`, { cache: "no-store" })
       const ct = res.headers.get("content-type") || ""
       const data = ct.includes("application/json") ? await res.json() : { items: [] }
 
@@ -199,13 +207,19 @@ export function NewsSection() {
         setItems(nextItems)
         itemsRef.current = nextItems
         setError(null)
+        saveCachedNews({ items: limitedItems, updatedAt: new Date().toISOString() })
         await saveNewsToSupabase(limitedItems)
-      } else if (data.error && itemsRef.current.length === 0) {
-        setError(data.error)
+        if (isManual) toast.success(`Refreshed ${nextItems.length} news articles`)
+      } else {
+        const msg = data.error || "No fresh news returned. AI/search may be temporarily busy."
+        if (itemsRef.current.length === 0) setError(msg)
+        if (isManual) toast.error(msg)
       }
     } catch (e: any) {
       console.error("[NewsSection] Live fetch error:", e)
-      if (itemsRef.current.length === 0) setError(e?.message || "Failed to load live news")
+      const msg = e?.message || "Failed to load live news"
+      if (itemsRef.current.length === 0) setError(msg)
+      if (isManual) toast.error(msg)
     } finally {
       setRefreshing(false)
       setLoading(false)
@@ -216,6 +230,19 @@ export function NewsSection() {
     let mounted = true
 
     const initializeNews = async () => {
+      const cached = getCachedNews()
+      if (cached?.items?.length && mounted) {
+        const initialCached = cached.items.slice(0, 6)
+        setItems(initialCached)
+        itemsRef.current = initialCached
+        setLoading(false)
+      }
+
+      if (!isBrowserOnline()) {
+        if (mounted) setLoading(false)
+        return
+      }
+
       try {
         const supabaseNews = await loadNewsFromSupabase()
         if (supabaseNews.length > 0 && mounted) {
@@ -223,6 +250,7 @@ export function NewsSection() {
           setItems(initial)
           itemsRef.current = initial
           setLoading(false)
+          saveCachedNews({ items: supabaseNews, updatedAt: new Date().toISOString() })
 
           const latestDate = await checkLatestNewsDate()
           if (!shouldRefreshNews(latestDate)) {
@@ -269,7 +297,7 @@ export function NewsSection() {
           </button>
 
           <button
-            onClick={() => fetchLiveNews()}
+            onClick={() => fetchLiveNews(true)}
             disabled={refreshing || loading}
             className="p-1.5 rounded-lg border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-50 transition-colors disabled:opacity-50"
             aria-label="Refresh news"

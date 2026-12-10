@@ -1,12 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { generateInteractiveDashboardUI } from "@/lib/gemini"
+import { markUtilityVersionDeployed } from "@/lib/utility-revisions"
 
 export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
   try {
-    const { utilityId, fileName, generatedCode } = await request.json()
+    const { utilityId, fileName, generatedCode, isRedeployment, versionId } = await request.json()
 
     if (!utilityId || !fileName) {
       console.error("[Generate-Dashboard] Missing required parameters")
@@ -27,6 +28,35 @@ export async function POST(request: NextRequest) {
     if (dbError || !utilityRecord) {
       console.error("[Generate-Dashboard] Utility record not found:", dbError)
       return NextResponse.json({ error: "Utility record not found" }, { status: 404 })
+    }
+
+    // When deploying edited or saved HTML directly from UI/version history, persist and serve it immediately
+    const isHtmlCode = typeof generatedCode === "string" && /<html[\s>]/i.test(generatedCode)
+    if (isRedeployment && isHtmlCode) {
+      const dashboardUrl = `/api/utilities/dashboard/${utilityId}`
+      await supabase
+        .from("utilities")
+        .update({
+          status: "ready",
+          generated_code: generatedCode,
+          dashboard_url: dashboardUrl,
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", utilityId)
+
+      await markUtilityVersionDeployed(supabase, {
+        utilityId,
+        versionId,
+        generatedCode,
+        dashboardUrl,
+      })
+
+      return NextResponse.json({
+        success: true,
+        dashboardUrl,
+        generatedCode,
+      })
     }
 
     // If dashboard is already generated and cached, return it directly

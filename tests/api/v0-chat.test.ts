@@ -97,4 +97,21 @@ describe("POST /api/v0-chat", () => {
     const otherIp = await POST(chatRequest(body))
     expect(otherIp.status).toBe(400)
   })
+
+  it("requires revisionId for revertVersion", async () => {
+    const res = await POST(chatRequest({ action: "revertVersion", prototypeId: "proto-1" }))
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "revisionId is required" })
+  })
+
+  it("requires threadId for loadThread and deleteThread", async () => {
+    const loadRes = await POST(chatRequest({ action: "loadThread", prototypeId: "proto-1" }))
+    expect(loadRes.status).toBe(400)
+    expect(await loadRes.json()).toEqual({ error: "threadId is required" })
+
+    const delRes = await POST(chatRequest({ action: "deleteThread", prototypeId: "proto-1" }))
+    expect(delRes.status).toBe(400)
+    expect(await delRes.json()).toEqual({ error: "threadId is required" })
+  })
 })

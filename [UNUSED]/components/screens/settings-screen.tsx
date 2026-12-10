@@ -1,18 +1,34 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { Bell, Lightbulb, Palette, User, Shield, HelpCircle, LogOut, ChevronRight, Zap } from "lucide-react"
+import { Bell, Lightbulb, User, Shield, HelpCircle, LogOut, ChevronRight, Zap } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import { createClient } from "@/lib/supabase"
+import type { ReactNode } from "react"
+
+interface SettingItem {
+  icon: ReactNode
+  label: string
+  description: string
+  type: "toggle" | "navigation" | "slider"
+  value?: any
+  onChange?: (...args: any[]) => void
+  min?: number
+  max?: number
+}
+
+interface SettingsGroup {
+  title: string
+  items: SettingItem[]
+}
 
 export function SettingsScreen() {
   const [autoGeneration, setAutoGeneration] = useState(true)
   const [dailyPrototypes, setDailyPrototypes] = useState([10])
   const [notifications, setNotifications] = useState(true)
-  const [darkMode, setDarkMode] = useState(false)
   const [autoGeneratePrototypes, setAutoGeneratePrototypes] = useState(false)
 
   useEffect(() => {
@@ -84,7 +100,7 @@ export function SettingsScreen() {
     }
   }
 
-  const settingsGroups = [
+  const settingsGroups: SettingsGroup[] = [
     {
       title: "Prototype Generation",
       items: [
@@ -126,14 +142,6 @@ export function SettingsScreen() {
           type: "toggle",
           value: notifications,
           onChange: setNotifications,
-        },
-        {
-          icon: <Palette className="w-5 h-5" />,
-          label: "Dark mode",
-          description: "Switch to dark theme",
-          type: "toggle",
-          value: darkMode,
-          onChange: setDarkMode,
         },
       ],
     },

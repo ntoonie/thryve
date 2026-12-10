@@ -1,8 +1,7 @@
-import { GoogleGenerativeAI } from "@google/generative-ai"
+import { generateWithFallback } from "@/lib/gemini"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 
 export const maxDuration = 30
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
 export async function POST(request: Request) {
   try {
@@ -12,9 +11,39 @@ export async function POST(request: Request) {
 
     const { message, context_type, context_info, conversation_history } = body
 
-    if (!process.env.GEMINI_API_KEY) {
-      console.error("[AI-Chat-Simple] GEMINI_API_KEY not found")
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2,
+    )
+    if (!hasGeminiKey) {
+      console.error("[AI-Chat-Simple] No GEMINI_API_KEY configured")
       return Response.json({ error: "AI service not configured" }, { status: 500 })
+    }
+
+    const guardedMessage = guardTextInput({
+      value: message,
+      fieldName: "message",
+      maxLength: 5000,
+      rejectOverLimit: true,
+    })
+    if (!guardedMessage.ok) {
+      return Response.json({ error: guardedMessage.error }, { status: 400 })
+    }
+    const safeMessage = guardedMessage.value
+    const safeConversationHistory = Array.isArray(conversation_history)
+      ? conversation_history.map((historyMessage: any) => ({
+          ...historyMessage,
+          content: sanitizeString(historyMessage?.content, { maxLength: 5000 }),
+        }))
+      : []
+    const safeContextInfo =
+      context_info && typeof context_info === "object" ? { ...context_info } : context_info
+
+    if (safeContextInfo) {
+      for (const field of ["title", "category", "summary", "interpretation", "impact"] as const) {
+        if (typeof safeContextInfo[field] === "string") {
+          safeContextInfo[field] = sanitizeString(safeContextInfo[field], { maxLength: 5000 })
+        }
+      }
     }
 
     console.log("[AI-Chat-Simple] Generating AI response...")
@@ -37,28 +66,28 @@ export async function POST(request: Request) {
 - Use clear markdown with bullet points and code snippets when helpful
 - Prioritize real-world business value and intuitive user experiences`
 
-    if (context_type === "trend" && context_info) {
+    if (context_type === "trend" && safeContextInfo) {
       systemPrompt += `
 
 **ACTIVE CONTEXT: TREND DISCUSSION**
-You are specifically discussing the "${context_info.title}" trend in ${context_info.category}.
+You are specifically discussing the "${safeContextInfo.title}" trend in ${safeContextInfo.category}.
 
 Key details:
-- Summary: ${context_info.summary}
-- Interpretation: ${context_info.interpretation}
-- Impact Level: ${context_info.impact}
+- Summary: ${safeContextInfo.summary}
+- Interpretation: ${safeContextInfo.interpretation}
+- Impact Level: ${safeContextInfo.impact}
 
 **Instruction:** You are specifically discussing this trend. Integrate the provided details into your responses to give specific, actionable insights on how to build, launch, or capitalize on this opportunity.`
-    } else if (context_type === "utility" && context_info) {
+    } else if (context_type === "utility" && safeContextInfo) {
       systemPrompt += `
 
 **ACTIVE CONTEXT: UTILITY DISCUSSION**
-The current discussion is about the "${context_info.title}" utility. Use this context to provide relevant insights on its functionality and applications.`
-    } else if (context_type === "prototype" && context_info) {
+The current discussion is about the "${safeContextInfo.title}" utility. Use this context to provide relevant insights on its functionality and applications.`
+    } else if (context_type === "prototype" && safeContextInfo) {
       systemPrompt += `
 
 **ACTIVE CONTEXT: PROTOTYPE DISCUSSION**
-The current discussion is about the "${context_info.title}" prototype. Use this context to provide relevant insights on its development and use.`
+The current discussion is about the "${safeContextInfo.title}" prototype. Use this context to provide relevant insights on its development and use.`
     }
 
     const contents = []
@@ -70,7 +99,7 @@ The current discussion is about the "${context_info.title}" prototype. Use this 
     })
 
     // Add conversation history
-    for (const historyMessage of conversation_history || []) {
+    for (const historyMessage of safeConversationHistory) {
       contents.push({
         role: historyMessage.message_type === "user" ? "user" : "model",
         parts: [{ text: historyMessage.content }],
@@ -80,23 +109,14 @@ The current discussion is about the "${context_info.title}" prototype. Use this 
     // Add current user message
     contents.push({
       role: "user",
-      parts: [{ text: message }],
+      parts: [{ text: safeMessage }],
     })
 
-    const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-    const model = genAI.getGenerativeModel({ model: activeModel })
-
-    const result = await model.generateContent({
-      contents: contents,
-      generationConfig: {
-        temperature: 0.7,
-        topP: 0.9,
-        maxOutputTokens: 1000,
-      },
+    const text = await generateWithFallback(contents, undefined, {
+      temperature: 0.7,
+      topP: 0.9,
+      maxOutputTokens: 2048,
     })
-
-    const response = await result.response
-    const text = response.text()
 
     console.log("[AI-Chat-Simple] AI response generated successfully")
 

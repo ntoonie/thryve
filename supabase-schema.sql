@@ -243,6 +243,9 @@ CREATE TABLE IF NOT EXISTS public.teams (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     description TEXT,
+    tag TEXT DEFAULT 'Workspace',
+    color TEXT DEFAULT 'bg-gradient-to-br from-red-500 to-red-600',
+    invite_code TEXT UNIQUE,
     created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
@@ -256,6 +259,8 @@ CREATE TABLE IF NOT EXISTS public.team_members (
     team_id UUID REFERENCES public.teams(id) ON DELETE CASCADE,
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     role TEXT DEFAULT 'member',
+    avatar TEXT,
+    is_active BOOLEAN DEFAULT TRUE,
     joined_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     UNIQUE(team_id, user_id)
 );
@@ -270,6 +275,7 @@ CREATE TABLE IF NOT EXISTS public.team_announcements (
     user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    description TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -282,6 +288,12 @@ CREATE TABLE IF NOT EXISTS public.team_projects (
     team_id UUID REFERENCES public.teams(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     description TEXT,
+    issue TEXT,
+    reason TEXT,
+    category TEXT DEFAULT 'General',
+    priority TEXT DEFAULT 'Medium',
+    url TEXT,
+    is_pinned BOOLEAN DEFAULT FALSE,
     status TEXT DEFAULT 'active',
     created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL

@@ -1,5 +1,48 @@
 import { createClient } from "@/lib/supabase"
+import { getCandidateModels, markModelUnhealthy } from "@/lib/gemini"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 import type { NextRequest } from "next/server"
+
+/** Calls Gemini REST generateContent or streamGenerateContent with automatic model fallback. */
+async function fetchGeminiWithFallback(
+  mode: "generateContent" | "streamGenerateContent",
+  apiKey: string,
+  payload: unknown,
+): Promise<Response> {
+  const modelsToTry = getCandidateModels()
+  const query = mode === "streamGenerateContent" ? `alt=sse&key=${encodeURIComponent(apiKey)}` : `key=${encodeURIComponent(apiKey)}`
+  let lastResponse: Response | null = null
+  let lastError: unknown = null
+
+  for (const activeModel of modelsToTry) {
+    const controller = !process.env.VITEST ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:${mode}?${query}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          ...(controller ? { signal: controller.signal } : {}),
+        },
+      )
+      if (timer) clearTimeout(timer)
+      if (res.ok) return res
+      markModelUnhealthy(activeModel)
+      lastResponse = res
+      console.warn(`[Trends-AI] Model ${activeModel} (${mode}) returned ${res.status}, trying fallback...`)
+    } catch (err) {
+      if (timer) clearTimeout(timer)
+      markModelUnhealthy(activeModel)
+      lastError = err
+      console.warn(`[Trends-AI] Model ${activeModel} (${mode}) failed:`, err)
+    }
+  }
+
+  if (lastResponse) return lastResponse
+  throw lastError || new Error("All Gemini models failed to respond")
+}
 
 export const maxDuration = 30
 
@@ -68,6 +111,36 @@ export async function POST(request: NextRequest) {
     }
 
     console.log("Processing action:", action)
+
+    if (action === "create_chat") {
+      const guarded = guardTextInput({
+        value: body.first_message,
+        fieldName: "first_message",
+        maxLength: 5000,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return Response.json({ error: guarded.error }, { status: 400 })
+      body.first_message = guarded.value
+    } else if (action === "send_message") {
+      const guarded = guardTextInput({
+        value: body.message,
+        fieldName: "message",
+        maxLength: 5000,
+        rejectOverLimit: true,
+      })
+      if (!guarded.ok) return Response.json({ error: guarded.error }, { status: 400 })
+      body.message = guarded.value
+    }
+
+    if (typeof body.context_type === "string") {
+      body.context_type = sanitizeString(body.context_type, { maxLength: 5000 })
+    }
+    if (typeof body.context_id === "string") {
+      body.context_id = sanitizeString(body.context_id, { maxLength: 5000 })
+    }
+    if (typeof body.conversation_id === "string") {
+      body.conversation_id = sanitizeString(body.conversation_id, { maxLength: 5000 })
+    }
 
     if (action === "create_chat") {
       return await createChat(supabase, user.id, body as CreateChatRequest)
@@ -328,7 +401,7 @@ Use this context to provide relevant insights about this prototype and its devel
         for (const message of conversationHistory) {
           contents.push({
             role: message.message_type === "user" ? "user" : "model",
-            parts: [{ text: message.content }],
+            parts: [{ text: sanitizeString(message.content, { maxLength: 5000 }) }],
           })
         }
 
@@ -338,22 +411,14 @@ Use this context to provide relevant insights about this prototype and its devel
           parts: [{ text: userMessage }],
         })
 
-        const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:streamGenerateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: contents,
-              generationConfig: {
-                temperature: 0.7,
-                topP: 0.9,
-                maxOutputTokens: 1000,
-              },
-            }),
+        const response = await fetchGeminiWithFallback("streamGenerateContent", GEMINI_API_KEY, {
+          contents: contents,
+          generationConfig: {
+            temperature: 0.7,
+            topP: 0.9,
+            maxOutputTokens: 2048,
           },
-        )
+        })
 
         if (!response.ok) {
           throw new Error(`Gemini API error: ${response.status}`)
@@ -574,7 +639,7 @@ The current discussion is about the "${contextInfo.title}" prototype. Use this c
     for (const message of conversationHistory) {
       contents.push({
         role: message.message_type === "user" ? "user" : "model",
-        parts: [{ text: message.content }],
+        parts: [{ text: sanitizeString(message.content, { maxLength: 5000 }) }],
       })
     }
 
@@ -586,22 +651,14 @@ The current discussion is about the "${contextInfo.title}" prototype. Use this c
 
     console.log("Making request to Gemini API with", contents.length, "messages")
 
-    const activeModel = process.env.GEMINI_MODEL || "gemini-flash-latest"
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: contents,
-          generationConfig: {
-            temperature: 0.7,
-            topP: 0.9,
-            maxOutputTokens: 1000,
-          },
-        }),
+    const response = await fetchGeminiWithFallback("generateContent", GEMINI_API_KEY, {
+      contents: contents,
+      generationConfig: {
+        temperature: 0.7,
+        topP: 0.9,
+        maxOutputTokens: 2048,
       },
-    )
+    })
 
     console.log("Gemini API response status:", response.status)
 

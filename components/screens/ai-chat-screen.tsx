@@ -15,16 +15,35 @@ function generateUUID() {
     return v.toString(16)
   })
 }
-import { Send, User, Plus, Search, Menu, Edit2, Copy, Check, Paperclip, X, Trash2, MoreVertical, MoreHorizontal } from "lucide-react"
+import { Send, User, Plus, Search, Menu, Edit2, Copy, Check, Paperclip, X, Trash2, MoreVertical, MoreHorizontal, History, Lightbulb, ExternalLink, Pencil } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
 import ReactMarkdown from "react-markdown"
 import useEmblaCarousel from "embla-carousel-react"
 import { Textarea } from "@/components/ui/textarea"
 import { createClient } from "@/lib/supabase"
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { toast } from "sonner"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { formatAttachedFilesContext } from "@/lib/file-attachments"
+import {
+  getCachedChatConversations,
+  getCachedChatMessages,
+  getCachedUtilities,
+  isBrowserOnline,
+  saveCachedChatConversations,
+  saveCachedChatMessages,
+} from "@/lib/offline-cache"
+
+const BUILD_APP_RE = /^(?:do|build|create|generate|make|spin\s*up)\s+(?:the|this|an?)\s+(?:app|prototype|ui|web\s*app|webapp|mvp)\b|\b(?:do|build|create|generate|make|turn\s+this\s+into)\b.*\b(?:app|prototype|webapp)\b/i
+
+function isPrototypeBuildRequest(text: string): boolean {
+  return BUILD_APP_RE.test(text.trim())
+}
 
 interface Message {
   id: string
@@ -36,6 +55,8 @@ interface Message {
   extractedCode?: string
   has_code?: boolean
   utility_version_id?: string // Link to specific utility version created by this message
+  prototype_id?: string
+  prototype_title?: string
 }
 
 interface FileAttachment {
@@ -54,47 +75,64 @@ interface ConversationHistory {
   messageCount: number
   context_type?: string
   context_id?: string
+  context_title?: string
 }
 
-// Client-side database functions (following trends pattern)
+async function getChatAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const supabase = createClient()
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+    if (session?.access_token) {
+      return { Authorization: `Bearer ${session.access_token}` }
+    }
+  } catch {
+    // Guest or unauthenticated fallback
+  }
+  return {}
+}
+
+// Persistent server-backed chat history (Supabase Storage via /api/ai-chat/history)
 async function saveMessageToSupabase(
   message: Message,
   conversationId: string,
   contextType?: string,
   contextId?: string,
+  contextTitle?: string,
 ): Promise<boolean> {
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for save operation:", userError?.message)
-      return false
-    }
-
-    // Detect if message has code blocks for consistent accordion display
     const hasCode = message.message_type === "bot" ? extractCodeBlocks(message.content).length > 0 : false
+    const authHeaders = await getChatAuthHeaders()
 
-    const { error } = await supabase.from("ai_messages").insert({
-      conversation_id: conversationId,
-      user_id: user.id,
-      context_type: contextType || "general",
-      context_id: contextId || null,
-      content: message.content,
-      message_type: message.message_type,
-      has_code: hasCode,
-      utility_version_id: message.utility_version_id || null, // Link to version if exists
+    const res = await fetch("/api/ai-chat/history", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        conversationId,
+        contextType: contextType || "general",
+        contextId: contextId || undefined,
+        contextTitle: contextTitle || undefined,
+        message: {
+          id: message.id,
+          content: message.content,
+          message_type: message.message_type,
+          created_at: message.created_at,
+          has_code: hasCode,
+          utility_version_id: message.utility_version_id || undefined,
+          prototype_id: message.prototype_id || undefined,
+          prototype_title: message.prototype_title || undefined,
+        },
+      }),
     })
 
-    if (error) {
-      console.error("[AI-Chat] Error saving message:", error)
+    if (!res.ok) {
+      console.error("[AI-Chat] Error saving message to /api/ai-chat/history:", res.status)
       return false
     }
-
-    console.log("[AI-Chat] Message saved successfully with has_code:", hasCode, "version_id:", message.utility_version_id)
     return true
   } catch (error) {
     console.error("[AI-Chat] Failed to save message:", error)
@@ -103,96 +141,53 @@ async function saveMessageToSupabase(
 }
 
 async function loadConversationsFromSupabase(): Promise<ConversationHistory[]> {
+  if (!isBrowserOnline()) {
+    return getCachedChatConversations<ConversationHistory>()
+  }
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for load conversations:", userError?.message)
-      return []
-    }
-
-    const { data, error } = await supabase
-      .from("ai_messages")
-      .select("conversation_id, context_type, context_id, content, message_type, created_at")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
-
-    if (error) {
-      console.error("[AI-Chat] Error loading conversations:", error)
-      return []
-    }
-
-    // Group messages by conversation
-    const conversationMap = new Map<string, ConversationHistory>()
-
-    for (const message of data || []) {
-      if (!conversationMap.has(message.conversation_id)) {
-        conversationMap.set(message.conversation_id, {
-          id: message.conversation_id,
-          title: message.content.substring(0, 50) + "...",
-          lastMessage: message.content,
-          timestamp: message.created_at,
-          messageCount: 1,
-          context_type: message.context_type,
-          context_id: message.context_id,
-        })
-      } else {
-        const conv = conversationMap.get(message.conversation_id)!
-        conv.messageCount++
-        if (new Date(message.created_at) > new Date(conv.timestamp)) {
-          conv.lastMessage = message.content
-          conv.timestamp = message.created_at
-        }
-      }
-    }
-
-    return Array.from(conversationMap.values())
+    const authHeaders = await getChatAuthHeaders()
+    const res = await fetch("/api/ai-chat/history", {
+      headers: authHeaders,
+      cache: "no-store",
+    })
+    if (!res.ok) return getCachedChatConversations<ConversationHistory>()
+    const data = await res.json()
+    const list = Array.isArray(data.conversations) ? data.conversations : []
+    saveCachedChatConversations(list)
+    return list
   } catch (error) {
     console.error("[AI-Chat] Failed to load conversations:", error)
-    return []
+    return getCachedChatConversations<ConversationHistory>()
   }
 }
 
 async function loadMessagesFromSupabase(conversationId: string): Promise<Message[]> {
+  if (!isBrowserOnline()) {
+    return getCachedChatMessages<Message>(conversationId)
+  }
   try {
-    const supabase = createClient()
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
-
-    if (userError || !user) {
-      console.log("[AI-Chat] No user for load messages:", userError?.message)
-      return []
-    }
-
-    const { data, error } = await supabase
-      .from("ai_messages")
-      .select("id, content, message_type, created_at, has_code, utility_version_id")
-      .eq("conversation_id", conversationId)
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: true })
-
-    if (error) {
-      console.error("[AI-Chat] Error loading messages:", error)
-      return []
-    }
-
-    return (data || []).map((msg) => ({
+    const authHeaders = await getChatAuthHeaders()
+    const res = await fetch(`/api/ai-chat/history?conversationId=${encodeURIComponent(conversationId)}`, {
+      headers: authHeaders,
+      cache: "no-store",
+    })
+    if (!res.ok) return getCachedChatMessages<Message>(conversationId)
+    const data = await res.json()
+    const mapped: Message[] = (data.messages || []).map((msg: any) => ({
       id: msg.id,
       content: msg.content,
       message_type: msg.message_type,
       created_at: msg.created_at,
-      has_code: msg.has_code || false,
+      has_code: Boolean(msg.has_code),
       utility_version_id: msg.utility_version_id,
+      prototype_id: msg.prototype_id,
+      prototype_title: msg.prototype_title,
     }))
+    saveCachedChatMessages(conversationId, mapped)
+    return mapped
   } catch (error) {
     console.error("[AI-Chat] Failed to load messages:", error)
-    return []
+    return getCachedChatMessages<Message>(conversationId)
   }
 }
 
@@ -345,6 +340,7 @@ export function AIChatScreen() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [showFileUpload, setShowFileUpload] = useState(false)
   const [openDropdown, setOpenDropdown] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [revisionStatus, setRevisionStatus] = useState<Record<string, "processing" | "completed" | "failed" | "generating" | "deploying" | "loading">>({})
   const [deploymentUrls, setDeploymentUrls] = useState<Record<string, string>>({})
   const [codeVisibility, setCodeVisibility] = useState<Record<string, boolean>>({})
@@ -352,11 +348,16 @@ export function AIChatScreen() {
   const [versionDeploymentInfo, setVersionDeploymentInfo] = useState<Record<string, { isDeployed: boolean; dashboardUrl?: string; isExpired?: boolean }>>({})
   const [dashboardUrl, setDashboardUrl] = useState<string | null>(null)
   const [dashboardFileName, setDashboardFileName] = useState<string>("")
+  const [historyFilter, setHistoryFilter] = useState<"all" | "general" | "trend" | "utility">("all")
+  const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null)
+  const [showUtilityVersionsModal, setShowUtilityVersionsModal] = useState(false)
+  const [utilityVersions, setUtilityVersions] = useState<any[]>([])
+  const [deployingUtilityVersionId, setDeployingUtilityVersionId] = useState<string | null>(null)
 
-  // Helper function to ensure URL has proper protocol
+  // Helper function to ensure URL has proper protocol while keeping relative app routes intact
   const formatDashboardUrl = (url: string): string => {
     if (!url) return url
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (url.startsWith("/") || url.startsWith("http://") || url.startsWith("https://")) {
       return url
     }
     return `https://${url}`
@@ -375,35 +376,56 @@ export function AIChatScreen() {
   const [canScrollNext, setCanScrollNext] = useState(false)
 
   useEffect(() => {
-    loadConversationHistory()
+    let cancelled = false
 
-    const context = sessionStorage.getItem("ai-chat-context")
-    const explicitLoad = sessionStorage.getItem("ai-chat-explicit-load")
+    const initChat = async () => {
+      const conversations = await loadConversationsFromSupabase()
+      if (cancelled) return
+      setConversationHistory(conversations)
+      sessionStorage.setItem("ai-chat-history-cache", JSON.stringify(conversations))
+      sessionStorage.setItem("ai-chat-history-timestamp", Date.now().toString())
 
-    if (context) {
-      // Fresh context from trends/utilities/prototypes - start new chat with context
-      try {
-        const parsed = JSON.parse(context)
-        console.log("Loading fresh context:", parsed)
+      const context = sessionStorage.getItem("ai-chat-context")
+      const explicitLoad = sessionStorage.getItem("ai-chat-explicit-load")
 
-        setContextInfo(parsed)
-        resetToNewChat()
+      if (context) {
+        try {
+          const parsed = JSON.parse(context)
+          sessionStorage.removeItem("ai-chat-context")
+          setContextInfo(parsed)
 
-        // Clear context after loading
-        sessionStorage.removeItem("ai-chat-context")
-      } catch (e) {
-        console.error("Failed to parse context:", e)
+          // Auto-resume existing conversation for this analytics/trend item if one exists
+          const matching = conversations.find(
+            (c) => c.context_type === parsed.type && c.context_id && c.context_id === parsed.id,
+          )
+          if (matching) {
+            setCurrentConversationId(matching.id)
+            setIsInitialState(false)
+            await loadMessages(matching.id)
+          } else {
+            resetToNewChat()
+          }
+        } catch (e) {
+          console.error("Failed to parse context:", e)
+          resetToNewChat()
+        }
+      } else if (explicitLoad === "true") {
+        restoreConversation()
+        sessionStorage.removeItem("ai-chat-explicit-load")
+      } else {
         resetToNewChat()
       }
-    } else if (explicitLoad === "true") {
-      // User explicitly loaded a conversation - restore it
-      restoreConversation()
-      sessionStorage.removeItem("ai-chat-explicit-load")
-    } else {
-      // Default: start fresh new chat
-      resetToNewChat()
+    }
+
+    initChat()
+    return () => {
+      cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    persistConversationState()
+  }, [messages, currentConversationId, isInitialState])
 
   useEffect(() => {
     if (chatContainerRef.current) {
@@ -537,42 +559,43 @@ export function AIChatScreen() {
       console.log("[AI-Chat-Screen] Loading messages from Supabase (client-side)")
       const messages = await loadMessagesFromSupabase(conversationId)
       setMessages(messages)
+      saveCachedChatMessages(conversationId, messages)
 
       // Check deployment status for utility messages
-      await checkVersionDeploymentStatus(messages)
+      if (isBrowserOnline()) {
+        await checkVersionDeploymentStatus(messages)
+      }
     } catch (error) {
       console.error("Error loading messages:", error)
     }
   }
+
+  useEffect(() => {
+    if (!currentConversationId || messages.length === 0) return
+    const settled = messages.filter((m) => !m.isStreaming)
+    if (settled.length > 0) {
+      saveCachedChatMessages(currentConversationId, settled)
+    }
+  }, [currentConversationId, messages])
 
   const checkVersionDeploymentStatus = async (messages: Message[]) => {
     try {
       const supabase = createClient()
       const deploymentInfo: Record<string, { isDeployed: boolean; dashboardUrl?: string; isExpired?: boolean }> = {}
 
-      // Find all messages with utility_version_id
-      const versionIds = messages
-        .filter(msg => msg.utility_version_id)
-        .map(msg => msg.utility_version_id!)
-
-      if (versionIds.length > 0) {
-        // Check deployment status for these versions
-        const { data: versions } = await supabase
-          .from("utility_versions")
-          .select("id, is_deployed, dashboard_url, dashboard_expires_at")
-          .in("id", versionIds)
-
-        if (versions) {
-          const now = new Date()
-          versions.forEach(version => {
-            // Check if dashboard has expired using dashboard_expires_at column
-            const isExpired = version.dashboard_expires_at &&
-              now > new Date(version.dashboard_expires_at)
-
+      // Check deployment status for persisted utility versions via Storage-backed API
+      if (contextInfo?.type === "utility" && contextInfo.id) {
+        const res = await fetch(`/api/utilities?versionsFor=${encodeURIComponent(contextInfo.id)}`, {
+          cache: "no-store",
+        })
+        if (res.ok) {
+          const json = await res.json()
+          const versionsList = Array.isArray(json.versions) ? json.versions : []
+          versionsList.forEach((version: any) => {
             deploymentInfo[version.id] = {
-              isDeployed: version.is_deployed && !isExpired,
-              dashboardUrl: (version.is_deployed && !isExpired) ? version.dashboard_url : undefined,
-              isExpired: !!isExpired
+              isDeployed: Boolean(version.is_deployed),
+              dashboardUrl: version.is_deployed ? version.dashboard_url : undefined,
+              isExpired: false,
             }
           })
         }
@@ -617,6 +640,12 @@ export function AIChatScreen() {
 
   const handleSaveEdit = async () => {
     if (!editingMessageId || !editingContent.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to edit and regenerate responses.")
+      setEditingMessageId(null)
+      setEditingContent("")
+      return
+    }
 
     const editedMessage = messages.find((msg) => msg.id === editingMessageId)
     const isUserMessage = editedMessage?.message_type === "user"
@@ -641,14 +670,22 @@ export function AIChatScreen() {
         setMessages((prev) => [...prev, streamingBotMessage])
         streamingBotMessageRef.current = streamingBotMessage
 
-        const response = await fetch("/api/ai-chat/trends", {
+        const priorHistory = messages.slice(0, messageIndex)
+        const endpoint = contextInfo?.type === "utility" ? "/api/ai-chat/utilities" : "/api/ai-chat-simple"
+        const payload =
+          contextInfo?.type === "utility"
+            ? { message: editingContent, conversationHistory: priorHistory.slice(-10), utilityContext: contextInfo }
+            : {
+                message: editingContent,
+                context_type: contextInfo?.type || "general",
+                context_info: contextInfo,
+                conversation_history: priorHistory.slice(-10),
+              }
+
+        const response = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "send_message",
-            conversation_id: currentConversationId,
-            message: editingContent,
-          }),
+          body: JSON.stringify(payload),
         })
 
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
@@ -656,7 +693,25 @@ export function AIChatScreen() {
         const data = await response.json()
         if (data.error) throw new Error(data.error)
 
-        await streamResponse(data.response)
+        const replyText = contextInfo?.type === "utility" ? data.message : data.response
+        await streamResponse(replyText)
+        if (currentConversationId && editedMessage) {
+          await saveMessageToSupabase(
+            { ...editedMessage, content: editingContent },
+            currentConversationId,
+            contextInfo?.type,
+            contextInfo?.id,
+            contextInfo?.title || contextInfo?.file_name,
+          )
+          await saveMessageToSupabase(
+            { ...streamingBotMessage, content: replyText, isStreaming: false },
+            currentConversationId,
+            contextInfo?.type,
+            contextInfo?.id,
+            contextInfo?.title || contextInfo?.file_name,
+          )
+          loadConversationHistory(true)
+        }
       } catch (error: any) {
         console.error("Error generating response for edited message:", error)
         handleResponseError()
@@ -701,6 +756,10 @@ export function AIChatScreen() {
 
   const sendMessage = async (messageContent: string, isEdit = false, editMessageId?: string) => {
     if ((!messageContent.trim() && selectedFiles.length === 0) || isLoading) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to send new messages to Yve.")
+      return
+    }
 
     setIsLoading(true)
     const attachments = selectedFiles
@@ -731,8 +790,15 @@ export function AIChatScreen() {
       }
       setMessages((prev) => [...prev, userMessage])
 
-      // Save user message to database (client-side like trends)
-      await saveMessageToSupabase(userMessage, conversationId, contextInfo?.type, contextInfo?.id)
+      // Save user message to persistent chat history
+      await saveMessageToSupabase(
+        userMessage,
+        conversationId,
+        contextInfo?.type,
+        contextInfo?.id,
+        contextInfo?.title || contextInfo?.file_name,
+      )
+      loadConversationHistory(true)
 
       const loadingMessage: Message = {
         id: (Date.now() + 1).toString(),
@@ -753,17 +819,54 @@ export function AIChatScreen() {
       console.log("Context type:", contextInfo?.type)
       console.log("=".repeat(60))
 
+      const attachmentContext = await formatAttachedFilesContext(attachments)
+      const apiMessage = `${messageContent}${attachmentContext}`.trim()
+
+      // If user is asking to build/turn the discussion (or trend) into an app prototype, generate it directly
+      if (contextInfo?.type !== "utility" && isPrototypeBuildRequest(messageContent)) {
+        const buildRes = await triggerPrototypeFromChat(apiMessage, messages.slice(-6))
+        setMessages((prev) => prev.filter((msg) => msg.id !== loadingMessage.id))
+
+        const botMessage: Message = buildRes.success
+          ? {
+              id: (Date.now() + 2).toString(),
+              content: `I've started building the interactive prototype app **${buildRes.title}** based on ${
+                contextInfo?.type === "trend" ? `the "${contextInfo.title}" trend and ` : ""
+              }our discussion. It's generating now and will appear live in your Prototypes workspace.`,
+              message_type: "bot",
+              created_at: new Date().toISOString(),
+              prototype_id: buildRes.prototypeId,
+              prototype_title: buildRes.title,
+            }
+          : {
+              id: (Date.now() + 2).toString(),
+              content: `Sorry, I couldn't start the prototype build: ${buildRes.error || "Please try again."}`,
+              message_type: "bot",
+              created_at: new Date().toISOString(),
+            }
+
+        setMessages((prev) => [...prev, botMessage])
+        await saveMessageToSupabase(
+          botMessage,
+          conversationId,
+          contextInfo?.type,
+          contextInfo?.id,
+          contextInfo?.title || contextInfo?.file_name,
+        )
+        loadConversationHistory(true)
+        if (buildRes.success) {
+          toast.success(`Building "${buildRes.title}" prototype!`)
+        }
+        return
+      }
+
       let apiResponse
       if (contextInfo?.type === "utility") {
-        console.log("Making API request to utilities AI API")
-        console.log("- Endpoint: /api/ai-chat/utilities")
-        console.log("- Request body:")
         const requestBody = {
-          message: messageContent,
+          message: apiMessage,
           conversationHistory: messages.slice(-10),
           utilityContext: contextInfo,
         }
-        console.log(JSON.stringify(requestBody, null, 2))
 
         apiResponse = await fetch("/api/ai-chat/utilities", {
           method: "POST",
@@ -771,15 +874,12 @@ export function AIChatScreen() {
           body: JSON.stringify(requestBody),
         })
       } else {
-        console.log("💬 Making API request to simple chat API")
         const requestBody = {
-          message: messageContent,
+          message: apiMessage,
           context_type: contextInfo?.type || "general",
           context_info: contextInfo,
           conversation_history: messages.slice(-10),
         }
-        console.log("- Request body:")
-        console.log(JSON.stringify(requestBody, null, 2))
 
         apiResponse = await fetch("/api/ai-chat-simple", {
           method: "POST",
@@ -846,119 +946,73 @@ export function AIChatScreen() {
         console.log("Message length:", messageContent.length)
         console.log("=".repeat(80))
 
-        // If we have code blocks, treat this as a code revision regardless of backend flag
+        // If we have code blocks (HTML dashboard or Python script), track and save revision
         const hasCode = detectedCodeBlocks.length > 0
-        const isPythonCode = detectedCodeBlocks.some(
+        const htmlBlock = detectedCodeBlocks.find(
+          (block) =>
+            block.language === "html" ||
+            /<html[\s>]/i.test(block.code) ||
+            /<!doctype html/i.test(block.code),
+        )
+        const pythonBlock = detectedCodeBlocks.find(
           (block) =>
             block.language === "python" ||
-            (!block.language && block.code.includes("import ")) || // Detect Python by imports
-            (!block.language && (block.code.includes("def ") || block.code.includes("class "))), // Detect Python by syntax
+            (!block.language &&
+              (block.code.includes("import ") || block.code.includes("def ") || block.code.includes("class "))),
         )
+        const deployableBlock = htmlBlock || pythonBlock
 
-        // Set has_code flag immediately so accordion shows up
         botMessage.has_code = hasCode
 
-        if (hasCode && isPythonCode) {
-          // Find the main Python code block
-          const pythonBlock = detectedCodeBlocks.find(
-            (block) =>
-              block.language === "python" ||
-              (!block.language &&
-                (block.code.includes("import ") || block.code.includes("def ") || block.code.includes("class "))),
-          )
+        if (hasCode && deployableBlock && contextInfo.id) {
+          const updatedCode = deployableBlock.code
+          botMessage.extractedCode = updatedCode
 
-          if (pythonBlock) {
-            const updatedCode = pythonBlock.code
-
-            console.log("=".repeat(80))
-            console.log("CODE REVISION DETECTED - EXTRACTED CODE:")
-            console.log("=".repeat(80))
-            console.log("Code language:", pythonBlock.language || "detected-python")
-            console.log("Code length:", updatedCode.length, "characters")
-            console.log("Utility ID:", contextInfo.id)
-            console.log("User message:", messageContent.substring(0, 100) + "...")
-            console.log("=".repeat(80))
-
-            botMessage.extractedCode = updatedCode
-
-            // Save the code revision as a new version
-            try {
-              const supabase = createClient()
-
-              console.log("Starting database operations...")
-              const userResult = await supabase.auth.getUser()
-              console.log("- User result:", userResult.data.user?.id ? "Found" : "Not found")
-
-              const { data: versionData, error: versionError } = await supabase.rpc("get_next_version_number", {
-                utility_uuid: contextInfo.id,
-              })
-
-              // Ensure version numbers in utility_versions start from 2 (since v1 is in utilities table)
-              const nextVersion = Math.max(versionData || 1, 2)
-              console.log("- Next version will be:", nextVersion)
-
-              const versionInsert = {
-                utility_id: contextInfo.id,
-                user_id: userResult.data.user?.id,
-                version_number: nextVersion,
-                version_description: `AI revision: ${messageContent.substring(0, 50)}...`,
-                generated_code: updatedCode,
-              }
-
-              const { data: insertedVersion, error: versionError2 } = await supabase
-                .from("utility_versions")
-                .insert(versionInsert)
-                .select()
-                .single()
-
-              if (versionError2) {
-                console.error("Error saving code version:", versionError2)
-              } else {
-                console.log("Code revision saved as version", nextVersion, "with ID:", insertedVersion.id)
-                // Link this message to the created version
-                botMessage.utility_version_id = insertedVersion.id
-
-                // Mark this version as not deployed initially
-                setVersionDeploymentInfo(prev => ({
+          try {
+            const versionRes = await fetch("/api/utilities", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "saveVersion",
+                utilityId: contextInfo.id,
+                generatedCode: updatedCode,
+                description: `AI revision: ${messageContent.substring(0, 60)}`,
+              }),
+            })
+            if (versionRes.ok) {
+              const versionJson = await versionRes.json()
+              if (versionJson.version?.id) {
+                botMessage.utility_version_id = versionJson.version.id
+                setVersionDeploymentInfo((prev) => ({
                   ...prev,
-                  [insertedVersion.id]: {
+                  [versionJson.version.id]: {
                     isDeployed: false,
-                    dashboardUrl: undefined
-                  }
+                    dashboardUrl: undefined,
+                  },
                 }))
               }
-
-              const { data: utilityUpdate, error: updateError } = await supabase
-                .from("utilities")
-                .update({
-                  generated_code: updatedCode,
-                  updated_at: new Date().toISOString(),
-                })
-                .eq("id", contextInfo.id)
-
-              if (updateError) {
-                console.error("Error updating utility:", updateError)
-              } else {
-                console.log("Utility updated with new code")
-              }
-            } catch (error) {
-              console.error("Error in code revision save:", error)
             }
+          } catch (error) {
+            console.error("Error saving utility code revision:", error)
           }
-        } else if (hasCode) {
-          console.log("Code blocks found but not Python - skipping version save")
         }
       }
 
       // Add bot message to state first (so it shows immediately)
       setMessages((prev) => [...prev, botMessage])
 
-      // Save bot message to database (client-side like trends)
-      await saveMessageToSupabase(botMessage, conversationId, contextInfo?.type, contextInfo?.id)
+      // Save bot message to persistent chat history
+      await saveMessageToSupabase(
+        botMessage,
+        conversationId,
+        contextInfo?.type,
+        contextInfo?.id,
+        contextInfo?.title || contextInfo?.file_name,
+      )
+      loadConversationHistory(true)
 
       if (isInitialState) {
         setIsInitialState(false)
-        loadConversationHistory(true)
       }
     } catch (error: any) {
       console.error("[AI-Chat] Error sending message:", error)
@@ -1017,6 +1071,7 @@ export function AIChatScreen() {
   const handleNewChat = () => {
     resetToNewChat()
     setContextInfo(null)
+    setIsSidebarOpen(false)
   }
 
   const handleLoadConversation = async (conversation: ConversationHistory) => {
@@ -1031,42 +1086,54 @@ export function AIChatScreen() {
     if (conversation.context_type && conversation.context_id) {
       console.log("[AI-Chat] Restoring context for conversation:", conversation.context_type, conversation.context_id)
 
-      // For utility context, fetch the utility information
+      // For utility context, fetch the utility information via server API so both signed-in and guest sessions work
       if (conversation.context_type === "utility") {
         try {
-          const supabase = createClient()
-          const { data: utility, error } = await supabase
-            .from("utilities")
-            .select("*")
-            .eq("id", conversation.context_id)
-            .single()
+          let utility: any = null
+          if (isBrowserOnline()) {
+            const authHeaders = await getChatAuthHeaders()
+            const res = await fetch("/api/utilities", { headers: authHeaders, cache: "no-store" })
+            const data = res.ok ? await res.json() : null
+            utility = (data?.utilities || []).find((u: any) => u.id === conversation.context_id)
+          }
+          if (!utility) {
+            utility = getCachedUtilities<any>().find((u) => u.id === conversation.context_id) || null
+          }
 
-          if (!error && utility) {
-            console.log("[AI-Chat] Restored utility context:", utility)
+          if (utility) {
             setContextInfo({
               type: "utility",
               id: utility.id,
-              file_name: utility.file_name,
+              title: utility.file_name || utility.name,
+              file_name: utility.file_name || utility.name,
               file_size: utility.file_size,
               status: utility.status,
               charts_count: utility.charts_count,
-              generated_code: utility.generated_code,
-              dashboard_url: utility.dashboard_url,
-              sandbox_id: utility.sandbox_id
+              generated_code: utility.generated_code || utility.generatedCode,
+              dashboard_url: utility.dashboard_url || utility.dashboardUrl,
+              sandbox_id: utility.sandbox_id,
             })
           } else {
-            console.warn("[AI-Chat] Could not restore utility context:", error)
-            setContextInfo(null)
+            setContextInfo({
+              type: "utility",
+              id: conversation.context_id,
+              title: conversation.context_title || "Analytics Dataset",
+              file_name: conversation.context_title || "Analytics Dataset",
+            })
           }
         } catch (error) {
           console.error("[AI-Chat] Error restoring utility context:", error)
-          setContextInfo(null)
+          setContextInfo({
+            type: "utility",
+            id: conversation.context_id,
+            title: conversation.context_title || "Analytics Dataset",
+          })
         }
       } else {
-        // For other context types, set basic context info
         setContextInfo({
           type: conversation.context_type,
-          id: conversation.context_id
+          id: conversation.context_id,
+          title: conversation.context_title,
         })
       }
     } else {
@@ -1081,23 +1148,28 @@ export function AIChatScreen() {
   const handleDeleteConversation = async (conversationId: string, event: React.MouseEvent) => {
     event.stopPropagation() // Prevent triggering the load conversation
     setOpenDropdown(null) // Close dropdown after clicking delete
+    setConfirmDeleteId(conversationId)
+  }
+
+  const handleConfirmDeleteConversation = async () => {
+    if (!confirmDeleteId) return
 
     try {
-      const response = await fetch("/api/ai-chat/trends", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_conversation",
-          conversation_id: conversationId,
-        }),
-      })
+      const authHeaders = await getChatAuthHeaders()
+      const response = await fetch(
+        `/api/ai-chat/history?conversationId=${encodeURIComponent(confirmDeleteId)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        },
+      )
 
       if (response.ok) {
         // Remove from conversation history
-        setConversationHistory((prev) => prev.filter((conv) => conv.id !== conversationId))
+        setConversationHistory((prev) => prev.filter((conv) => conv.id !== confirmDeleteId))
 
         // If this was the current conversation, reset to new chat
-        if (currentConversationId === conversationId) {
+        if (currentConversationId === confirmDeleteId) {
           resetToNewChat()
         }
 
@@ -1106,12 +1178,152 @@ export function AIChatScreen() {
         sessionStorage.removeItem("ai-chat-history-timestamp")
       } else {
         console.error("Failed to delete conversation")
-        alert("Failed to delete conversation. Please try again.")
+        toast.error("Failed to delete conversation. Please try again.")
       }
     } catch (error) {
       console.error("Error deleting conversation:", error)
-      alert("An error occurred while deleting the conversation.")
+      toast.error("An error occurred while deleting the conversation.")
+    } finally {
+      setConfirmDeleteId(null)
     }
+  }
+
+  const handleRenameConversation = async () => {
+    if (!renameTarget || !renameTarget.title.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to rename conversations.")
+      return
+    }
+    try {
+      const authHeaders = await getChatAuthHeaders()
+      const res = await fetch("/api/ai-chat/history", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ conversationId: renameTarget.id, title: renameTarget.title.trim() }),
+      })
+      if (!res.ok) throw new Error("Failed to rename conversation")
+      const json = await res.json()
+      if (Array.isArray(json.conversations)) {
+        setConversationHistory(json.conversations)
+      }
+      toast.success("Chat renamed")
+      setRenameTarget(null)
+    } catch (error: any) {
+      toast.error(error?.message || "Failed to rename conversation")
+    }
+  }
+
+  const openUtilityVersionHistory = async () => {
+    if (!contextInfo?.id) return
+    try {
+      const res = await fetch(`/api/utilities?versionsFor=${encodeURIComponent(contextInfo.id)}`, {
+        cache: "no-store",
+      })
+      const json = await res.json()
+      setUtilityVersions(Array.isArray(json.versions) ? json.versions : [])
+      setShowUtilityVersionsModal(true)
+    } catch {
+      toast.error("Failed to load version history")
+    }
+  }
+
+  const handleDeployUtilityRevisionFromModal = async (version: any) => {
+    if (!contextInfo?.id) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to deploy dashboard versions.")
+      return
+    }
+    setDeployingUtilityVersionId(version.id)
+    try {
+      const res = await fetch("/api/generate-dashboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          utilityId: contextInfo.id,
+          fileName: contextInfo.file_name || contextInfo.title || "dashboard.csv",
+          generatedCode: version.generated_code,
+          isRedeployment: true,
+          versionId: version.id,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) throw new Error(json.error || "Deploy failed")
+      toast.success(`Version ${version.version_number} deployed`)
+      setShowUtilityVersionsModal(false)
+      setDashboardUrl(formatDashboardUrl(json.dashboardUrl))
+      setDashboardFileName(contextInfo.file_name || contextInfo.title || "Dashboard")
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to deploy version")
+    } finally {
+      setDeployingUtilityVersionId(null)
+    }
+  }
+
+  const triggerPrototypeFromChat = async (instruction: string, recentMessages: Message[]) => {
+    try {
+      const supabase = createClient()
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+
+      // Focus on current instruction + attached data + active Trend spec rather than unrelated earlier chat turns
+      const hasInlineAttachment = instruction.includes("--- Attached ")
+      const isShortReferentialCommand = !hasInlineAttachment && instruction.trim().length < 55
+      const lastBotSuggestion = isShortReferentialCommand
+        ? [...recentMessages].reverse().find((m) => m.message_type === "bot" && !m.isStreaming)?.content.slice(0, 1200)
+        : undefined
+
+      const cleanTitleSeed = instruction.split("\n")[0].replace(/\s+/g, " ").trim()
+      const rawTitle =
+        contextInfo?.type === "trend"
+          ? `${contextInfo.title} App`
+          : contextInfo?.title || (cleanTitleSeed.length > 50 ? `${cleanTitleSeed.slice(0, 47)}...` : cleanTitleSeed) || "Generated App Prototype"
+
+      const promptParts = [
+        contextInfo?.type === "trend" ? `Trend Concept: ${contextInfo.title} (${contextInfo.category})` : "",
+        contextInfo?.summary ? `Summary: ${contextInfo.summary}` : "",
+        contextInfo?.prototypePrompt ? `Specification:\n${contextInfo.prototypePrompt}` : "",
+        lastBotSuggestion ? `Latest Proposed Concept Summary:\n${lastBotSuggestion}` : "",
+        `User Build Request:\n${instruction}`,
+        `CRITICAL REQUIREMENTS:\n- Build the interactive application, tool, or dashboard UI described in the User Build Request and active specification.\n- NEVER render prior chat conversation logs, Q&A transcripts, or security test prompts as a mock chat window unless the user explicitly asks to build a chat log viewer.\n- Provide working tabs, buttons, interactive controls, and realistic domain mock data.`,
+      ].filter(Boolean)
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" }
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`
+
+      const res = await fetch("/api/prototypes/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: promptParts.join("\n\n").slice(0, 4800),
+          title: rawTitle,
+          description: contextInfo?.summary || `Interactive prototype generated from Chat Yve`,
+          category: contextInfo?.category || "Custom",
+          priority: "High",
+          trendId: contextInfo?.type === "trend" ? contextInfo.id : undefined,
+          userId: user?.id || null,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        return { success: false, error: json.error || `HTTP ${res.status}` }
+      }
+      return { success: true, prototypeId: json.prototypeId || json.id, title: rawTitle }
+    } catch (err: any) {
+      return { success: false, error: err?.message || "Request failed" }
+    }
+  }
+
+  const handleBuildPrototypeFromChat = async () => {
+    if (isLoading) return
+    const promptMsg =
+      contextInfo?.type === "trend"
+        ? `Build an interactive app prototype for "${contextInfo.title}"`
+        : "Build an interactive app prototype from this conversation"
+    await sendMessage(promptMsg)
   }
 
   const handleDropdownToggle = (conversationId: string, event: React.MouseEvent) => {
@@ -1119,11 +1331,14 @@ export function AIChatScreen() {
     setOpenDropdown(openDropdown === conversationId ? null : conversationId)
   }
 
-  const filteredConversationHistory = conversationHistory.filter(
-    (conversation) =>
+  const filteredConversationHistory = conversationHistory.filter((conversation) => {
+    const type = conversation.context_type || "general"
+    const matchesFilter = historyFilter === "all" || type === historyFilter
+    const matchesSearch =
       (conversation.title || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (conversation.lastMessage || "").toLowerCase().includes(searchQuery.toLowerCase()),
-  )
+      (conversation.lastMessage || "").toLowerCase().includes(searchQuery.toLowerCase())
+    return matchesFilter && matchesSearch
+  })
 
   const getInitialMessage = () => {
     if (contextInfo?.type === "trend") {
@@ -1147,18 +1362,27 @@ export function AIChatScreen() {
       )}
 
       <div
-        className={`absolute right-0 top-0 h-full w-64 bg-white z-50 transform transition-transform duration-300 shadow-2xl border-l border-gray-200 ${isSidebarOpen ? "translate-x-0" : "translate-x-full"
+        className={`absolute left-0 top-0 h-full w-64 bg-white z-50 transform transition-transform duration-300 shadow-2xl border-r border-gray-200 ${isSidebarOpen ? "translate-x-0" : "-translate-x-full"
           }`}
       >
         <div className="p-4 h-full flex flex-col">
-          <div className="relative mb-4">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search..."
-              className="pl-10 bg-gray-50 border border-gray-200 text-gray-900 placeholder:text-gray-500 focus:border-gray-400 rounded-lg w-full py-2"
-            />
+          <div className="flex items-center gap-2 mb-4">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search..."
+                className="pl-10 bg-gray-50 border border-gray-200 text-gray-900 placeholder:text-gray-500 focus:border-gray-400 rounded-lg w-full py-2"
+              />
+            </div>
+            <button
+              onClick={() => setIsSidebarOpen(false)}
+              className="p-2 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
+              aria-label="Close chat history"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
           <Button
@@ -1171,6 +1395,28 @@ export function AIChatScreen() {
           </Button>
 
           <div className="text-gray-700 text-sm mb-2 font-medium">Chat History</div>
+          <div className="flex gap-1 mb-3 overflow-x-auto pb-1">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "general", label: "Chat" },
+                { id: "trend", label: "Trends" },
+                { id: "utility", label: "Analytics" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setHistoryFilter(tab.id)}
+                className={`px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  historyFilter === tab.id
+                    ? "bg-[#7A1216] text-white"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
           <div className="flex-1 min-h-0">
             <div className="h-[calc(100vh-320px)] pb-8 overflow-y-auto">
               <div className="space-y-3 pr-2">
@@ -1180,15 +1426,37 @@ export function AIChatScreen() {
                       <Button
                         onClick={() => handleLoadConversation(conversation)}
                         variant="ghost"
-                        className="w-full text-left justify-start p-4 text-gray-700 hover:bg-gray-100 min-h-[80px] border border-gray-200 rounded-lg max-w-[200px]"
+                        className={`w-full text-left justify-start p-3 text-gray-700 hover:bg-gray-100 min-h-[80px] border rounded-lg max-w-[205px] ${
+                          currentConversationId === conversation.id ? "border-red-300 bg-red-50/50" : "border-gray-200"
+                        }`}
                       >
-                        <div className="w-full overflow-hidden pr-8">
-                          <div className="font-medium text-sm leading-tight mb-2 truncate">{conversation.title}</div>
+                        <div className="w-full overflow-hidden pr-7">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                                conversation.context_type === "utility"
+                                  ? "bg-blue-100 text-blue-700"
+                                  : conversation.context_type === "trend"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-gray-100 text-gray-600"
+                              }`}
+                            >
+                              {conversation.context_type === "utility"
+                                ? "Analytics"
+                                : conversation.context_type === "trend"
+                                  ? "Trend"
+                                  : "Chat"}
+                            </span>
+                            {conversation.context_title && (
+                              <span className="text-[10px] text-gray-500 truncate">{conversation.context_title}</span>
+                            )}
+                          </div>
+                          <div className="font-medium text-sm leading-tight mb-1 truncate">{conversation.title}</div>
                           <div className="text-xs text-gray-500 leading-tight line-clamp-2 break-words">
                             {conversation.lastMessage}
                           </div>
-                          <div className="text-xs text-gray-400 mt-2">
-                            {new Date(conversation.timestamp).toLocaleDateString()}
+                          <div className="text-[11px] text-gray-400 mt-1.5">
+                            {new Date(conversation.timestamp).toLocaleDateString()} • {conversation.messageCount} msgs
                           </div>
                         </div>
                       </Button>
@@ -1201,10 +1469,24 @@ export function AIChatScreen() {
                           <MoreVertical className="w-4 h-4" />
                         </button>
                         {openDropdown === conversation.id && (
-                          <div className="absolute right-0 top-8 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[120px]">
+                          <div className="absolute right-0 top-8 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[130px] py-1">
                             <button
-                              onClick={(e) => handleDeleteConversation(conversation.id, e)}
-                              className="w-full px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50 rounded-lg flex items-center gap-2"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setOpenDropdown(null)
+                                setRenameTarget({ id: conversation.id, title: conversation.title })
+                              }}
+                              className="w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 flex items-center gap-2"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Rename
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setConfirmDeleteId(conversation.id)
+                              }}
+                              className="w-full px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50 flex items-center gap-2"
                             >
                               <Trash2 className="w-3 h-3" />
                               Delete
@@ -1289,6 +1571,30 @@ export function AIChatScreen() {
                       <Menu className="w-4 h-4 text-gray-500" />
                       <span>Chat History</span>
                     </button>
+                    {contextInfo?.type === "trend" && (
+                      <button
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false)
+                          handleBuildPrototypeFromChat()
+                        }}
+                        className="w-full text-left px-3.5 py-2 text-sm text-[#E0000A] hover:bg-red-50 flex items-center gap-2.5 transition-colors font-medium"
+                      >
+                        <Lightbulb className="w-4 h-4" />
+                        <span>Build App Prototype</span>
+                      </button>
+                    )}
+                    {contextInfo?.type === "utility" && (
+                      <button
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false)
+                          openUtilityVersionHistory()
+                        }}
+                        className="w-full text-left px-3.5 py-2 text-sm text-gray-700 hover:bg-gray-50 flex items-center gap-2.5 transition-colors"
+                      >
+                        <History className="w-4 h-4 text-gray-500" />
+                        <span>Version History</span>
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -1584,8 +1890,10 @@ export function AIChatScreen() {
                                         (message.has_code &&
                                           extractCodeBlocks(message.content).some(
                                             (block) =>
-                                              block.language === "python" &&
-                                              (block.code.includes("streamlit") || block.code.includes("plotly")),
+                                              block.language === "html" ||
+                                              /<html[\s>]/i.test(block.code) ||
+                                              (block.language === "python" &&
+                                                (block.code.includes("streamlit") || block.code.includes("plotly"))),
                                           ))) && (
                                         <div className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
                                           <div className="flex items-center justify-between">
@@ -1644,16 +1952,23 @@ export function AIChatScreen() {
                                                           // FIRST: Try to get updated code from THIS specific message
                                                           let updatedCode = message.extractedCode
 
-                                                          // FALLBACK: Extract from message content if not stored
+                                                          // FALLBACK: Extract HTML or Python block from message content if not stored
                                                           if (!updatedCode) {
                                                             const codeBlocks = extractCodeBlocks(message.content)
-                                                            const pythonBlock = codeBlocks.find(
-                                                              (block) =>
-                                                                block.language === "python" ||
-                                                                block.code.includes("streamlit"),
-                                                            )
-                                                            if (pythonBlock) {
-                                                              updatedCode = pythonBlock.code
+                                                            const targetBlock =
+                                                              codeBlocks.find(
+                                                                (block) =>
+                                                                  block.language === "html" ||
+                                                                  /<html[\s>]/i.test(block.code) ||
+                                                                  /<!doctype html/i.test(block.code),
+                                                              ) ||
+                                                              codeBlocks.find(
+                                                                (block) =>
+                                                                  block.language === "python" ||
+                                                                  block.code.includes("streamlit"),
+                                                              )
+                                                            if (targetBlock) {
+                                                              updatedCode = targetBlock.code
                                                             }
                                                           }
 
@@ -1667,7 +1982,7 @@ export function AIChatScreen() {
                                                             console.error(
                                                               "[AI-Chat] No code found in message, extracted code, or context",
                                                             )
-                                                            alert("No code found to deploy. Please try regenerating the code first.")
+                                                            toast.error("No code found to deploy. Please try regenerating the code first.")
                                                             setDeploymentStatus(prev => ({ ...prev, [message.id]: "idle" }))
                                                             return
                                                           }
@@ -1699,104 +2014,31 @@ export function AIChatScreen() {
                                                           const result = await response.json()
 
                                                           if (result.success && result.dashboardUrl) {
-                                                            console.log(
-                                                              "[AI-Chat] Dashboard deployed successfully:",
-                                                              result.dashboardUrl,
-                                                            )
-
-                                                            // Update the database
-                                                            const supabase = createClient()
-                                                            const expiresAt = new Date(
-                                                              Date.now() + 60 * 60 * 1000,
-                                                            ).toISOString()
-
-                                                            // Update utilities table
-                                                            await supabase
-                                                              .from("utilities")
-                                                              .update({
-                                                                status: "ready",
-                                                                dashboard_url: result.dashboardUrl,
-                                                                sandbox_id: result.sandboxId,
-                                                                dashboard_expires_at: expiresAt,
-                                                                error_message: null,
-                                                              })
-                                                              .eq("id", contextInfo.id)
-
-                                                            // Mark all versions as not deployed first
-                                                            await supabase
-                                                              .from("utility_versions")
-                                                              .update({
-                                                                is_deployed: false,
-                                                                dashboard_url: null,
-                                                                sandbox_id: null,
-                                                                dashboard_expires_at: null,
-                                                              })
-                                                              .eq("utility_id", contextInfo.id)
-
-                                                            // Mark the specific version from this message as deployed
                                                             if (message.utility_version_id) {
-                                                              await supabase
-                                                                .from("utility_versions")
-                                                                .update({
-                                                                  is_deployed: true,
-                                                                  dashboard_url: result.dashboardUrl,
-                                                                  sandbox_id: result.sandboxId,
-                                                                  deployed_at: new Date().toISOString(),
-                                                                  dashboard_expires_at: expiresAt,
-                                                                })
-                                                                .eq("id", message.utility_version_id)
-
-                                                              console.log("[AI-Chat] Marked version", message.utility_version_id, "as deployed")
-
-                                                              // Update local deployment info
-                                                              setVersionDeploymentInfo(prev => ({
+                                                              setVersionDeploymentInfo((prev) => ({
                                                                 ...prev,
                                                                 [message.utility_version_id!]: {
                                                                   isDeployed: true,
                                                                   dashboardUrl: result.dashboardUrl,
-                                                                  isExpired: false
-                                                                }
+                                                                  isExpired: false,
+                                                                },
                                                               }))
-                                                            } else {
-                                                              // Fallback: mark latest version as deployed
-                                                              const { data: latestVersion } = await supabase
-                                                                .from("utility_versions")
-                                                                .select("id")
-                                                                .eq("utility_id", contextInfo.id)
-                                                                .order("version_number", { ascending: false })
-                                                                .limit(1)
-                                                                .single()
-
-                                                              if (latestVersion) {
-                                                                await supabase
-                                                                  .from("utility_versions")
-                                                                  .update({
-                                                                    is_deployed: true,
-                                                                    dashboard_url: result.dashboardUrl,
-                                                                    sandbox_id: result.sandboxId,
-                                                                    deployed_at: new Date().toISOString(),
-                                                                    dashboard_expires_at: expiresAt,
-                                                                  })
-                                                                  .eq("id", latestVersion.id)
-                                                              }
                                                             }
 
-                                                            setDeploymentStatus(prev => ({ ...prev, [message.id]: "deployed" }))
-
-                                                            // Show the dashboard in modal
+                                                            setDeploymentStatus((prev) => ({ ...prev, [message.id]: "deployed" }))
                                                             setDashboardUrl(formatDashboardUrl(result.dashboardUrl))
-                                                            setDashboardFileName(contextInfo.file_name || "dashboard.py")
+                                                            setDashboardFileName(contextInfo.file_name || "dashboard.html")
                                                           } else {
                                                             console.error("[AI-Chat] Deployment failed:", result.error)
-                                                            alert(
+                                                            toast.error(
                                                               "Failed to deploy dashboard: " +
-                                                              (result.error || "Unknown error"),
+                                                                (result.error || "Unknown error"),
                                                             )
                                                             setDeploymentStatus(prev => ({ ...prev, [message.id]: "idle" }))
                                                           }
                                                         } catch (error) {
                                                           console.error("[AI-Chat] Error deploying dashboard:", error)
-                                                          alert("Failed to deploy dashboard. Please try again.")
+                                                          toast.error("Failed to deploy dashboard. Please try again.")
                                                           setDeploymentStatus(prev => ({ ...prev, [message.id]: "idle" }))
                                                         }
                                                       }}
@@ -1811,6 +2053,28 @@ export function AIChatScreen() {
                                           </div>
                                         </div>
                                       )}
+
+                                    {message.message_type === "bot" && !message.isStreaming && message.prototype_id && (
+                                      <div className="mt-4 p-4 bg-red-50/70 border border-red-200 rounded-xl flex items-center justify-between gap-3">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <Lightbulb className="w-5 h-5 text-[#E0000A] flex-shrink-0" />
+                                          <div className="min-w-0">
+                                            <p className="text-sm font-semibold text-gray-900 truncate">
+                                              {message.prototype_title || "Prototype App"}
+                                            </p>
+                                            <p className="text-xs text-gray-600">Interactive app build queued</p>
+                                          </div>
+                                        </div>
+                                        <Button
+                                          size="sm"
+                                          onClick={() => window.dispatchEvent(new CustomEvent("switch-to-prototypes"))}
+                                          className="bg-[#E0000A] hover:bg-red-700 text-white flex-shrink-0 gap-1.5"
+                                        >
+                                          <ExternalLink className="w-3.5 h-3.5" />
+                                          Open Prototypes
+                                        </Button>
+                                      </div>
+                                    )}
 
                                     {revisionStatus[message.id] === "completed" && deploymentUrls[message.id] && (
                                       <div className="mt-4 p-4 bg-green-50 border border-green-200 rounded-lg">
@@ -1912,6 +2176,13 @@ export function AIChatScreen() {
                     {contextInfo?.type === "trend" ? (
                       <>
                         <Button
+                          className="rounded-full px-6 py-2 text-sm bg-[#E0000A] hover:bg-red-700 text-white whitespace-nowrap flex-shrink-0 gap-1.5"
+                          onClick={handleBuildPrototypeFromChat}
+                        >
+                          <Lightbulb className="w-4 h-4" />
+                          Build App Prototype
+                        </Button>
+                        <Button
                           variant="outline"
                           className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
                           onClick={() => handleQuickAction(`How can we implement ${contextInfo.title}?`)}
@@ -1960,9 +2231,10 @@ export function AIChatScreen() {
                         </Button>
                         <Button
                           variant="outline"
-                          className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
-                          onClick={() => handleQuickAction(`Show version history and revisions`)}
+                          className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0 gap-1.5"
+                          onClick={openUtilityVersionHistory}
                         >
+                          <History className="w-3.5 h-3.5" />
                           Version History
                         </Button>
                       </>
@@ -2045,7 +2317,7 @@ export function AIChatScreen() {
               multiple
               onChange={handleFileSelect}
               className="hidden"
-              accept=".txt,.pdf,.doc,.docx,.jpg,.jpeg,.png,.gif"
+              accept=".csv,.xlsx,.xls,.json,.md,.html,.htm,.py,.txt,.pdf,.doc,.docx,.jpg,.jpeg,.png,.gif"
             />
             <Input
               value={inputValue}
@@ -2127,6 +2399,100 @@ export function AIChatScreen() {
           fileName={dashboardFileName}
         />
       )}
+
+      {/* Confirm conversation deletion dialog */}
+      {confirmDeleteId && (
+        <ConfirmDialog
+          open={!!confirmDeleteId}
+          onOpenChange={(open) => {
+            if (!open) setConfirmDeleteId(null)
+          }}
+          title="Delete conversation"
+          description="This conversation and all its messages will be permanently deleted. This action cannot be undone."
+          onConfirm={handleConfirmDeleteConversation}
+          confirmLabel="Delete"
+          cancelLabel="Cancel"
+          destructive
+        />
+      )}
+
+      {/* Rename conversation dialog */}
+      <Dialog open={!!renameTarget} onOpenChange={(open) => !open && setRenameTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rename Conversation</DialogTitle>
+            <DialogDescription>Give this chat thread a clearer title.</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={renameTarget?.title || ""}
+            onChange={(e) =>
+              setRenameTarget((prev) => (prev ? { ...prev, title: e.target.value } : null))
+            }
+            placeholder="Conversation title"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleRenameConversation()
+            }}
+          />
+          <DialogFooter className="flex gap-2">
+            <Button variant="outline" onClick={() => setRenameTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleRenameConversation}
+              disabled={!renameTarget?.title.trim()}
+              className="bg-[#7A1216] hover:bg-[#5A0E11] text-white"
+            >
+              Save Title
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Utility Version History & Deploy Dialog */}
+      <Dialog open={showUtilityVersionsModal} onOpenChange={setShowUtilityVersionsModal}>
+        <DialogContent className="sm:max-w-lg max-h-[80vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Dashboard Version History</DialogTitle>
+            <DialogDescription>Deploy or inspect saved versions for {contextInfo?.file_name || "this dashboard"}.</DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 overflow-y-auto space-y-3 py-2">
+            {utilityVersions.length === 0 ? (
+              <p className="text-sm text-gray-500 text-center py-6">No saved revisions yet.</p>
+            ) : (
+              utilityVersions.map((ver) => (
+                <div key={ver.id} className="border rounded-lg p-3 bg-gray-50 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <Badge variant={ver.is_deployed ? "default" : "secondary"}>v{ver.version_number}</Badge>
+                      {ver.is_deployed && (
+                        <Badge variant="outline" className="text-green-600 border-green-600">
+                          Deployed
+                        </Badge>
+                      )}
+                      <span className="text-xs text-gray-500">{ver.relative_time}</span>
+                    </div>
+                    <p className="text-xs text-gray-700 truncate">{ver.version_description}</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={deployingUtilityVersionId === ver.id}
+                    onClick={() => handleDeployUtilityRevisionFromModal(ver)}
+                    className={
+                      ver.is_deployed ? "bg-green-600 hover:bg-green-700 text-white" : "bg-[#E0000A] hover:bg-red-700 text-white"
+                    }
+                  >
+                    {deployingUtilityVersionId === ver.id
+                      ? "Deploying..."
+                      : ver.is_deployed
+                        ? "Re-open"
+                        : "Deploy"}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

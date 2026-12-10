@@ -40,15 +40,15 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
 
   return (
     <>
-      <div className={`lg:fixed lg:top-0 lg:left-0 lg:h-screen lg:w-64 xl:w-72 lg:bg-white lg:shadow-xl lg:border-r lg:border-gray-200 lg:flex lg:flex-col lg:px-6 lg:py-8 lg:z-50 lg:overflow-y-auto fixed bottom-0 left-0 w-full bg-white shadow-[0_-2px_8px_rgba(0,0,0,0.05)] border-t border-gray-200 z-50`}>
+      <div className={`lg:fixed lg:top-0 lg:left-0 lg:h-screen lg:w-64 xl:w-72 lg:bg-white lg:shadow-xl lg:border-r lg:border-gray-200 lg:flex lg:flex-col lg:px-6 lg:py-8 lg:z-50 lg:overflow-y-auto fixed bottom-0 left-0 w-full bg-white/95 backdrop-blur-md shadow-[0_-2px_8px_rgba(0,0,0,0.05)] border-t border-gray-200 pb-[max(0.35rem,calc(env(safe-area-inset-bottom)*0.45))] z-50`}>
         <div className="hidden lg:block lg:mb-8 lg:pt-4">
           <img
-            src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/thryve_splash.svg"
+            src="./assets/Thryve_1st.svg"
             alt="Thryve Logo"
             className="w-32 h-auto mx-auto"
           />
         </div>
-        <div className="lg:flex lg:flex-col lg:flex-1 lg:space-y-2 lg:justify-start lg:items-stretch lg:py-0 lg:px-0 flex justify-around items-end py-2 px-4 flex-1">
+        <div className="lg:flex lg:flex-col lg:flex-1 lg:space-y-2 lg:justify-start lg:items-stretch lg:py-0 lg:px-0 flex justify-around items-end pt-1.5 pb-1 px-4 flex-1">
           {tabs.map((tab) => {
             const Icon = tab.icon
             const isActive = activeTab === tab.id
@@ -58,10 +58,10 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
                 <button
                   key={tab.id}
                   onClick={() => handleTabChange(tab.id)}
-                  className="lg:relative lg:flex lg:flex-row lg:items-center lg:justify-start lg:w-full lg:p-4 xl:p-5 lg:rounded-lg lg:bg-white lg:shadow-lg lg:mt-0 lg:mb-0 relative flex flex-col items-center -mt-3 transition-all"
+                  className="lg:relative lg:flex lg:flex-row lg:items-center lg:justify-start lg:w-full lg:p-4 xl:p-5 lg:rounded-lg lg:bg-white lg:shadow-lg lg:mt-0 lg:mb-0 relative flex flex-col items-center -mt-2 transition-all"
                 >
                   <div
-                    className={`lg:w-10 lg:h-10 xl:w-12 xl:h-12 lg:mr-3 lg:p-0 lg:bg-white lg:rounded-full relative w-14 h-14 sm:w-16 sm:h-16 rounded-full shadow-lg mb-1 ${isActive ? "bg-gradient-to-r from-yellow-500 to-red-500 p-[2px]" : "bg-gray-300 p-[2px]"
+                    className={`lg:w-10 lg:h-10 xl:w-12 xl:h-12 lg:mr-3 lg:p-0 lg:bg-white lg:rounded-full relative w-12 h-12 sm:w-14 sm:h-14 rounded-full shadow-lg mb-0.5 ${isActive ? "bg-gradient-to-r from-yellow-500 to-red-500 p-[2px]" : "bg-gray-300 p-[2px]"
                       } transition-all`}
                   >
                     <div className="lg:w-full lg:h-full w-full h-full rounded-full bg-white flex items-center justify-center">

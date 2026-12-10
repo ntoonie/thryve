@@ -18,7 +18,13 @@ import {
   CheckCircle,
   FileText,
   TrendingUp,
+  Trash2,
+  RefreshCw,
+  FolderPlus,
 } from "lucide-react"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { ShareToWorkspaceModal } from "@/components/share-to-workspace-modal"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -29,6 +35,14 @@ import { WebBrowserModal } from "@/components/web-browser-modal"
 import { PrototypeViewAll } from "@/components/prototype-view-all"
 import { V0ChatModal } from "@/components/v0-chat-modal"
 import { createClient } from "@/lib/supabase"
+import { canAutoGenerateMoreToday, notifyIfEnabled } from "@/lib/profile-prefs"
+import {
+  getCachedAuthUser,
+  getCachedPrototypes,
+  isBrowserOnline,
+  prewarmOfflineUrls,
+  saveCachedPrototypes,
+} from "@/lib/offline-cache"
 
 interface Prototype {
   id: string
@@ -39,6 +53,7 @@ interface Prototype {
   status: "Generating" | "Ready" | "Failed" | "Archived"
   v0_url?: string
   v0_project_id?: string
+  prototype_code?: string
   prompt: string
   created_at: string
   error_message?: string
@@ -55,6 +70,17 @@ interface PrototypesScreenProps {
   onNavbarToggle?: (visible: boolean) => void
 }
 
+function formatPrototypeDate(dateInput?: string | null): string {
+  if (!dateInput) return ""
+  const d = new Date(dateInput)
+  if (isNaN(d.getTime())) return String(dateInput).slice(0, 10)
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  })
+}
+
 export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   const [webBrowserUrl, setWebBrowserUrl] = useState<string | null>(null)
   const [firstName, setFirstName] = useState("Miggy")
@@ -68,8 +94,8 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   const [searchQuery, setSearchQuery] = useState("")
   const [sortBy, setSortBy] = useState<SortOption>("newest")
   const [currentPage, setCurrentPage] = useState(1)
-  const [prototypes, setPrototypes] = useState<Prototype[]>([])
-  const [loading, setLoading] = useState(true)
+  const [prototypes, setPrototypes] = useState<Prototype[]>(() => getCachedPrototypes<Prototype>())
+  const [loading, setLoading] = useState<boolean>(() => getCachedPrototypes<Prototype>().length === 0)
   const [generating, setGenerating] = useState(false)
   const [processingTrends, setProcessingTrends] = useState<Set<string>>(new Set()) // Track trends being processed
   const [lastAutoCheckTime, setLastAutoCheckTime] = useState<number>(0) // Debounce auto-generation
@@ -77,6 +103,9 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
     isOpen: false,
     prototype: null,
   })
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [sharePrototype, setSharePrototype] = useState<Prototype | null>(null)
   const [isNavbarVisible, setIsNavbarVisible] = useState(true)
   const itemsPerPage = 3
 
@@ -135,97 +164,17 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   useEffect(() => {
     const fetchUserProfile = async () => {
       try {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] =================================",
-            data: {},
-          }),
-        })
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] FETCHING USER PROFILE FOR NAME",
-            data: {},
-          }),
-        })
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] =================================",
-            data: {},
-          }),
-        })
-
         const supabase = createClient()
-
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Getting authenticated user...",
-            data: {},
-          }),
-        })
-
         const {
           data: { user },
-          error: authError,
         } = await supabase.auth.getUser()
 
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Auth result:",
-            data: {
-              hasUser: !!user,
-              userId: user?.id,
-              userEmail: user?.email,
-              authError: authError?.message,
-              authErrorCode: authError?.code,
-            },
-          }),
-        })
-
         if (user) {
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[PROTOTYPES-PROFILE] Querying profiles table...",
-              data: {
-                queryUserId: user.id,
-              },
-            }),
-          })
-
-          const { data: profile, error: profileError } = await supabase
+          const { data: profile } = await supabase
             .from("profiles")
             .select("first_name, last_name")
             .eq("id", user.id)
             .single()
-
-          await fetch("/api/debug", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: "[PROTOTYPES-PROFILE] Profile query result:",
-              data: {
-                hasProfile: !!profile,
-                firstName: profile?.first_name,
-                lastName: profile?.last_name,
-                profileError: profileError?.message,
-                profileErrorCode: profileError?.code,
-                rawProfileData: profile,
-              },
-            }),
-          })
 
           if (profile?.first_name) {
             setFirstName(profile.first_name)
@@ -262,18 +211,7 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
           }
         }
       } catch (error) {
-        await fetch("/api/debug", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: "[PROTOTYPES-PROFILE] Error fetching user profile:",
-            data: {
-              errorMessage: error instanceof Error ? error.message : String(error),
-              errorStack: error instanceof Error ? error.stack : undefined,
-            },
-          }),
-        })
-        console.error("Error fetching user profile:", error)
+        console.error("[PROTOTYPES-PROFILE] Error fetching user profile:", error)
       }
     }
 
@@ -282,8 +220,13 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
 
   useEffect(() => {
     console.log("[PROTOTYPES-SCREEN] Component mounted - running initial effects")
-    fetchPrototypes()
+    const hasCached = getCachedPrototypes<Prototype>().length > 0
+    fetchPrototypes(hasCached)
     checkAndGenerateFromAutoTrends()
+
+    const handleTabReturn = () => fetchPrototypes(true)
+    window.addEventListener("switch-to-prototypes", handleTabReturn)
+    return () => window.removeEventListener("switch-to-prototypes", handleTabReturn)
   }, [])
 
   // Auto-refresh when any prototype is in 'Generating' status
@@ -366,6 +309,14 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
       if (!isToggleEnabled) {
         console.log("[PROTOTYPES-SCREEN] BLOCKED - Auto-generate prototypes toggle is DISABLED")
         console.log("[PROTOTYPES-SCREEN] Skipping automatic prototype generation")
+        return
+      }
+
+      const limitCheck = await canAutoGenerateMoreToday(supabase, user.id)
+      if (!limitCheck.allowed) {
+        console.log(
+          `[PROTOTYPES-SCREEN] Daily auto-prototype limit reached (${limitCheck.todayCount}/${limitCheck.limit})`,
+        )
         return
       }
 
@@ -485,8 +436,16 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
     try {
       if (!silent) setLoading(true)
 
+      if (!isBrowserOnline()) {
+        const cached = getCachedPrototypes<Prototype>()
+        if (cached.length > 0) {
+          setPrototypes(cached)
+        }
+        return
+      }
+
       const supabase = createClient()
-      let userId: string | null = null
+      let userId: string | null = getCachedAuthUser()?.id || null
       let accessToken: string | undefined = undefined
 
       try {
@@ -499,7 +458,7 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
           data: { session },
         } = await supabase.auth.getSession()
         accessToken = session?.access_token
-      } catch {}
+      } catch { }
 
       const headers: Record<string, string> = {}
       if (accessToken) {
@@ -514,13 +473,33 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
 
       if (response.ok) {
         const data = await response.json()
-        setPrototypes(data.prototypes || [])
+        const nextList: Prototype[] = data.prototypes || []
+        saveCachedPrototypes(nextList)
+        prewarmOfflineUrls(
+          nextList
+            .filter((p) => p.status === "Ready")
+            .map((p) => p.v0_url || `/api/prototypes/preview/${p.id}`),
+        )
+        setPrototypes((prev) => {
+          const prevGenerating = new Set(prev.filter((p) => p.status === "Generating").map((p) => p.id))
+          for (const item of nextList) {
+            if (prevGenerating.has(item.id) && item.status === "Ready") {
+              notifyIfEnabled("Prototype Ready", `"${item.title}" is ready to preview.`, userId)
+              toast.success(`"${item.title}" is ready!`)
+            }
+          }
+          return nextList
+        })
       } else {
         const errorText = await response.text()
         console.error("[PROTOTYPES-SCREEN] API request failed:", errorText)
+        const cached = getCachedPrototypes<Prototype>()
+        if (cached.length > 0) setPrototypes(cached)
       }
     } catch (error) {
       console.error("[PROTOTYPES-SCREEN] Fetch prototypes error:", error)
+      const cached = getCachedPrototypes<Prototype>()
+      if (cached.length > 0) setPrototypes(cached)
     } finally {
       if (!silent) setLoading(false)
     }
@@ -573,8 +552,12 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
   }, [filteredPrototypes, currentPage])
 
   const handleGeneratePrototype = async () => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to generate a new prototype.")
+      return
+    }
     if (!targetMarket.trim() || !description.trim()) {
-      alert("Please fill in both target market and description")
+      toast.error("Please fill in both target market and description.")
       return
     }
 
@@ -592,7 +575,7 @@ export function PrototypesScreen({ onNavbarToggle }: PrototypesScreenProps) {
         data: { session },
       } = await supabase.auth.getSession()
       accessToken = session?.access_token
-    } catch {}
+    } catch { }
 
     setGenerating(true)
     try {
@@ -631,7 +614,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         setDescription("")
         setShowPrototypeGenerator(false)
         fetchPrototypes()
-        alert("Prototype generation started! It will appear on your screen in a moment.")
+        toast.success("Prototype generation started! It will update automatically once ready.")
       } else {
         const errorData = await response.text()
         console.error("[PROTOTYPES-SCREEN] API request failed:", errorData)
@@ -639,9 +622,67 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
       }
     } catch (error) {
       console.error("[PROTOTYPES-SCREEN] Custom prototype generation failed:", error)
-      alert("Failed to start prototype generation. Please try again.")
+      toast.error("Failed to start prototype generation. Please try again.")
     } finally {
       setGenerating(false)
+    }
+  }
+
+  const handleDeletePrototype = async (id: string) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to delete prototypes.")
+      setConfirmDeleteId(null)
+      return
+    }
+    try {
+      const res = await fetch(`/api/prototypes/generate?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+      if (!res.ok) throw new Error("Failed to delete prototype")
+      setPrototypes((prev) => prev.filter((p) => p.id !== id))
+      toast.success("Prototype removed")
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete prototype")
+    } finally {
+      setConfirmDeleteId(null)
+    }
+  }
+
+  const handleRetryPrototype = async (prototype: Prototype) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to retry prototype generation.")
+      return
+    }
+    try {
+      setRetryingId(prototype.id)
+      setPrototypes((prev) =>
+        prev.map((p) => (p.id === prototype.id ? { ...p, status: "Generating", error_message: undefined } : p)),
+      )
+      const supabase = createClient()
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+      const headers: Record<string, string> = { "Content-Type": "application/json" }
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`
+
+      const res = await fetch("/api/prototypes/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prototypeId: prototype.id,
+          prompt: prototype.prompt || prototype.description || prototype.title,
+          title: prototype.title,
+          description: prototype.description,
+          category: prototype.category || "Custom",
+          priority: prototype.priority || "Medium",
+        }),
+      })
+      if (!res.ok) throw new Error("Failed to retry generation")
+      await fetchPrototypes(true)
+      toast.success(`"${prototype.title}" regenerated!`)
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to retry prototype generation")
+      await fetchPrototypes(true)
+    } finally {
+      setRetryingId(null)
     }
   }
 
@@ -710,7 +751,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           reason: p.trends?.title || "Custom generated prototype",
           category: p.category,
           priority: p.priority,
-          generatedAt: new Date(p.created_at).toLocaleDateString(),
+          generatedAt: formatPrototypeDate(p.created_at),
           url: p.v0_url || "#",
           tags: [p.category],
           status: p.status,
@@ -723,10 +764,16 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="w-8 h-8 animate-spin mx-auto mb-4 text-red-600" />
-          <p className="text-gray-600">Loading prototypes...</p>
+      <div className="min-h-screen bg-[#FDFDFD] px-4 lg:pl-8 xl:pl-12 pt-10 pb-28 lg:pb-10 space-y-6">
+        <div className="h-28 rounded-2xl bg-gray-100 animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
+              <div className="h-5 w-2/3 bg-gray-100 rounded animate-pulse" />
+              <div className="h-36 w-full bg-gray-100 rounded-lg animate-pulse" />
+              <div className="h-9 w-full bg-gray-100 rounded-lg animate-pulse" />
+            </div>
+          ))}
         </div>
       </div>
     )
@@ -803,7 +850,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
         </div>
       </div>
 
-      <div className="px-4 lg:pl-8 xl:pl-12 pb-8 relative z-10">
+      <div className="px-4 lg:pl-8 xl:pl-12 pb-28 lg:pb-10 relative z-10">
         {/* Hero Welcome Card */}
         <div className="mb-6 relative">
           <div className="bg-white rounded-[26px] sm:rounded-[32px] p-5 sm:p-7 md:p-8 shadow-[0_20px_50px_rgba(0,0,0,0.12),0_4px_12px_rgba(0,0,0,0.05)] border border-slate-100/90 relative">
@@ -935,10 +982,10 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           {paginatedPrototypes.map((prototype) => (
             <Card key={prototype.id} className="shadow-sm hover:shadow-md transition-shadow duration-200">
               <CardHeader className="pb-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <CardTitle className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 mb-2">{prototype.title}</CardTitle>
-                    <div className="flex items-center gap-2 mb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CardTitle className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 mb-2 break-words">{prototype.title}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Badge variant="outline" className={getPriorityColor(prototype.priority)}>
                         {prototype.priority}
                       </Badge>
@@ -947,7 +994,20 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                       </Badge>
                     </div>
                   </div>
-                  <span className="text-xs text-gray-500 max-w-20 truncate flex-shrink-0">{prototype.created_at}</span>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <span className="text-xs text-gray-500 whitespace-nowrap">
+                      {formatPrototypeDate(prototype.created_at)}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => setConfirmDeleteId(prototype.id)}
+                      title="Delete prototype"
+                      className="h-7 w-7 text-gray-400 hover:text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
                 </div>
               </CardHeader>
 
@@ -980,11 +1040,13 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                       <p className="text-sm text-gray-600">This may take a few minutes</p>
                     </div>
                   ) : prototype.status === "Failed" ? (
-                    <div className="mb-4 border border-red-200 rounded-lg p-8 text-center bg-red-50">
+                    <div className="mb-4 border border-red-200 rounded-lg p-6 text-center bg-red-50 overflow-hidden">
                       <AlertCircle className="w-8 h-8 mx-auto mb-2 text-red-600" />
                       <p className="text-red-600 font-medium">Generation failed</p>
                       {prototype.error_message && (
-                        <p className="text-sm text-gray-600 mt-1">{prototype.error_message}</p>
+                        <p className="text-xs text-gray-600 mt-1.5 break-words [overflow-wrap:anywhere] line-clamp-4">
+                          {prototype.error_message}
+                        </p>
                       )}
                     </div>
                   ) : null}
@@ -1000,7 +1062,7 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 pt-2 mt-auto">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 mt-auto">
                   {prototype.status === "Ready" && prototype.v0_url ? (
                     <>
                       <Button
@@ -1008,28 +1070,53 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
                           console.log("View Prototype clicked for:", prototype.title, "URL:", prototype.v0_url)
                           setWebBrowserUrl(prototype.v0_url!)
                         }}
-                        className="flex-1 bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300"
+                        className="flex-1 min-w-0 h-9 px-2.5 text-xs sm:text-sm whitespace-nowrap bg-white hover:bg-gray-50 text-gray-900 border border-gray-200 hover:border-gray-300"
                       >
-                        <div className="w-2 h-2 bg-red-600 rounded-full mr-2"></div>
-                        <Lightbulb className="w-4 h-4 mr-2" />
-                        View Prototype
+                        <div className="w-2 h-2 bg-red-600 rounded-full mr-1.5 shrink-0"></div>
+                        <Lightbulb className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 shrink-0" />
+                        <span className="truncate">View Prototype</span>
                       </Button>
-                      {prototype.v0_project_id && (
-                        <Button
-                          onClick={() => setV0ChatModal({ isOpen: true, prototype })}
-                          variant="outline"
-                          className="flex-1 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
-                        >
-                          <div className="w-2 h-2 bg-yellow-500 rounded-full mr-2"></div>
-                          <img
-                            src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ask_yve_dashboard.svg"
-                            alt="Ask Yve"
-                            className="w-4 h-4 mr-2"
-                          />
-                          Ask Yve
-                        </Button>
-                      )}
+                      <Button
+                        onClick={() =>
+                          setV0ChatModal({
+                            isOpen: true,
+                            prototype: {
+                              ...prototype,
+                              v0_project_id: prototype.v0_project_id || prototype.id,
+                            },
+                          })
+                        }
+                        variant="outline"
+                        className="flex-1 min-w-0 h-9 px-2.5 text-xs sm:text-sm whitespace-nowrap border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <div className="w-2 h-2 bg-yellow-500 rounded-full mr-1.5 shrink-0"></div>
+                        <img
+                          src="/assets/yve_splash_smile_1.svg"
+                          alt="Ask Yve"
+                          className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 shrink-0"
+                        />
+                        <span>Ask Yve</span>
+                      </Button>
+                      <Button
+                        onClick={() => setSharePrototype(prototype)}
+                        variant="outline"
+                        size="icon"
+                        title="Share to Workspace"
+                        className="h-9 w-9 border-gray-200 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                      >
+                        <FolderPlus className="w-4 h-4" />
+                      </Button>
                     </>
+                  ) : prototype.status === "Failed" ? (
+                    <Button
+                      onClick={() => handleRetryPrototype(prototype)}
+                      disabled={retryingId === prototype.id}
+                      variant="outline"
+                      className="flex-1 border-red-200 text-red-600 hover:bg-red-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 mr-2 ${retryingId === prototype.id ? "animate-spin" : ""}`} />
+                      {retryingId === prototype.id ? "Retrying..." : "Retry Generation"}
+                    </Button>
                   ) : (
                     <Button disabled className="flex-1 bg-gray-300 text-gray-500 cursor-not-allowed">
                       <div className="w-2 h-2 bg-gray-400 rounded-full mr-2"></div>
@@ -1145,7 +1232,15 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
       )}
 
       {webBrowserUrl && (
-        <WebBrowserModal url={webBrowserUrl} onClose={() => setWebBrowserUrl(null)} fileName="Prototype Preview" />
+        <WebBrowserModal
+          url={webBrowserUrl}
+          fallbackHtml={
+            prototypes.find((p) => p.v0_url === webBrowserUrl || `/api/prototypes/preview/${p.id}` === webBrowserUrl)
+              ?.prototype_code
+          }
+          onClose={() => setWebBrowserUrl(null)}
+          fileName="Prototype Preview"
+        />
       )}
 
       {v0ChatModal.isOpen && v0ChatModal.prototype && (
@@ -1153,6 +1248,46 @@ Focus on creating an impressive, practical, usable prototype that demonstrates c
           isOpen={v0ChatModal.isOpen}
           onClose={() => setV0ChatModal({ isOpen: false, prototype: null })}
           prototype={v0ChatModal.prototype}
+          onNewDemo={(newDemoUrl) => {
+            const targetId = v0ChatModal.prototype?.id
+            if (!targetId) return
+            setPrototypes((prev) =>
+              prev.map((item) => (item.id === targetId ? { ...item, v0_url: newDemoUrl } : item)),
+            )
+            setV0ChatModal((prev) =>
+              prev.prototype && prev.prototype.id === targetId
+                ? { ...prev, prototype: { ...prev.prototype, v0_url: newDemoUrl } }
+                : prev,
+            )
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!confirmDeleteId}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteId(null)
+        }}
+        title="Delete prototype?"
+        description="This permanently removes the prototype and its preview."
+        onConfirm={() => {
+          if (confirmDeleteId) handleDeletePrototype(confirmDeleteId)
+        }}
+        confirmLabel="Delete"
+        destructive
+      />
+
+      {sharePrototype && (
+        <ShareToWorkspaceModal
+          open={!!sharePrototype}
+          onOpenChange={(open) => {
+            if (!open) setSharePrototype(null)
+          }}
+          title={sharePrototype.title}
+          issue={sharePrototype.description}
+          reason={sharePrototype.trends?.title || "Interactive Prototype"}
+          category={sharePrototype.category}
+          priority={sharePrototype.priority}
+          url={sharePrototype.v0_url || `/api/prototypes/preview/${sharePrototype.id}`}
         />
       )}
     </div>

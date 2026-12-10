@@ -14,8 +14,18 @@ import { ForgotPasswordScreen } from "@/components/auth/forgot-password-screen"
 import { supabase } from "@/lib/supabase"
 import { User } from "lucide-react"
 import { ProfileScreen } from "@/components/screens/profile-screen"
-// Profile lives in sidebar on desktop; restored dedicated button/modal on mobile
+// Profile lives in sidebar on desktop and toggles native tab view on mobile
 import { OnboardingScreen } from "@/components/onboarding-screen"
+import { HOME_MIN_WEEKLY_TRENDS, shouldRefreshTrends } from "@/lib/trend-refresh"
+import {
+  clearUserOfflineCaches,
+  getCachedAuthUser,
+  getCachedTrends,
+  isBrowserOnline,
+  saveCachedAuthUser,
+  saveCachedTrends,
+} from "@/lib/offline-cache"
+import { toast } from "sonner"
 
 type AuthState = "login" | "register" | "forgot-password" | "authenticated" | "loading"
 
@@ -70,10 +80,6 @@ async function checkCurrentWeekTrends() {
   }
 }
 
-function shouldRefreshTrends(currentWeekTrends: any[]): boolean {
-  return currentWeekTrends.length < 3
-}
-
 async function getAllExistingTrendTitles(): Promise<string[]> {
   try {
     const {
@@ -124,6 +130,7 @@ function setHasViewedOnboarding(): void {
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState("prototypes")
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(["prototypes"]))
   const [showSplash, setShowSplash] = useState(() => {
     if (typeof window === "undefined") return true
     if (getHasViewedOnboarding() && sessionStorage.getItem("thryve_splash_seen") === "true") {
@@ -134,7 +141,9 @@ export default function Home() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [showAuthFade, setShowAuthFade] = useState(false)
   const [authState, setAuthState] = useState<AuthState>("loading")
-  const [showProfileModal, setShowProfileModal] = useState(false)
+  const previousTabRef = useRef("prototypes")
+  const tabScrollRef = useRef<Record<string, number>>({})
+  const prevActiveTabRef = useRef("prototypes")
   const [globalTrends, setGlobalTrends] = useState<any[]>([])
   const screenContainerRef = useRef<HTMLDivElement>(null)
   const [debugInfo, setDebugInfo] = useState<DebugInfo>({
@@ -147,25 +156,33 @@ export default function Home() {
   })
 
   useEffect(() => {
-    const handleSwitchToAIChat = () => {
-      setActiveTab("ai-chat")
-
-      // Smooth scroll to chat area after tab switch
+    const scrollToContainer = () => {
       setTimeout(() => {
-        const chatContainer = document.querySelector("[data-chat-container]")
-        if (chatContainer) {
-          chatContainer.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-          })
+        const container = document.querySelector("[data-chat-container]")
+        if (container) {
+          container.scrollIntoView({ behavior: "smooth", block: "start" })
         }
       }, 100)
     }
 
+    const handleSwitchToAIChat = () => {
+      setActiveTab("ai-chat")
+      scrollToContainer()
+    }
+    const handleSwitchToPrototypes = () => setActiveTab("prototypes")
+    const handleSwitchToUtilities = () => setActiveTab("utilities")
+    const handleSwitchToTrends = () => setActiveTab("trends")
+
     window.addEventListener("switch-to-ai-chat", handleSwitchToAIChat)
+    window.addEventListener("switch-to-prototypes", handleSwitchToPrototypes)
+    window.addEventListener("switch-to-utilities", handleSwitchToUtilities)
+    window.addEventListener("switch-to-trends", handleSwitchToTrends)
 
     return () => {
       window.removeEventListener("switch-to-ai-chat", handleSwitchToAIChat)
+      window.removeEventListener("switch-to-prototypes", handleSwitchToPrototypes)
+      window.removeEventListener("switch-to-utilities", handleSwitchToUtilities)
+      window.removeEventListener("switch-to-trends", handleSwitchToTrends)
     }
   }, [])
 
@@ -187,7 +204,49 @@ export default function Home() {
       }
 
       try {
+        // Complete PKCE code exchange or surface verification errors if redirected back from email link
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href)
+          if (url.searchParams.has("app_refresh")) {
+            url.searchParams.delete("app_refresh")
+            window.history.replaceState({}, "", url.pathname + (url.search ? url.search : ""))
+          }
+          const authCode = url.searchParams.get("code")
+          const errorDesc =
+            url.searchParams.get("error_description") ||
+            new URLSearchParams(window.location.hash.replace(/^#/, "")).get("error_description")
+
+          if (errorDesc) {
+            toast.error(decodeURIComponent(errorDesc.replace(/\+/g, " ")))
+            window.history.replaceState({}, "", url.pathname)
+          } else if (authCode) {
+            const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(authCode)
+            window.history.replaceState({}, "", url.pathname)
+            if (exchangeError) {
+              toast.error(exchangeError.message || "Email verification link expired or invalid.")
+            } else {
+              toast.success("Email verified! Welcome to Thryve.")
+            }
+          }
+        }
+
         console.log("Checking auth session...")
+        if (!isBrowserOnline()) {
+          const cachedUser = getCachedAuthUser()
+          if (cachedUser) {
+            setDebugInfo((prev) => ({
+              ...prev,
+              authState: "authenticated",
+              userId: cachedUser.id,
+              email: cachedUser.email,
+              authError: null,
+              timestamp: new Date().toISOString(),
+            }))
+            setAuthState("authenticated")
+            return
+          }
+        }
+
         const {
           data: { session },
           error,
@@ -195,6 +254,11 @@ export default function Home() {
 
         if (error) {
           console.error("Session check error:", error)
+          const cachedUser = !isBrowserOnline() ? getCachedAuthUser() : null
+          if (cachedUser) {
+            setAuthState("authenticated")
+            return
+          }
           setDebugInfo((prev) => ({
             ...prev,
             authState: "login",
@@ -207,6 +271,11 @@ export default function Home() {
 
         if (session && session.user) {
           console.log("Found existing session for user:", session.user.email)
+          saveCachedAuthUser({
+            id: session.user.id,
+            email: session.user.email || null,
+            user_metadata: session.user.user_metadata,
+          })
           setDebugInfo((prev) => ({
             ...prev,
             authState: "authenticated",
@@ -230,6 +299,11 @@ export default function Home() {
         }
       } catch (error) {
         console.error("Session initialization error:", error)
+        const cachedUser = !isBrowserOnline() ? getCachedAuthUser() : null
+        if (cachedUser) {
+          setAuthState("authenticated")
+          return
+        }
         setDebugInfo((prev) => ({
           ...prev,
           authState: "login",
@@ -248,6 +322,11 @@ export default function Home() {
       console.log("Auth state changed:", event, session?.user?.email)
 
       if (event === "SIGNED_IN" && session) {
+        saveCachedAuthUser({
+          id: session.user.id,
+          email: session.user.email || null,
+          user_metadata: session.user.user_metadata,
+        })
         setDebugInfo((prev) => ({
           ...prev,
           authState: "authenticated",
@@ -258,6 +337,7 @@ export default function Home() {
         }))
         setAuthState("authenticated")
       } else if (event === "SIGNED_OUT") {
+        clearUserOfflineCaches()
         setDebugInfo((prev) => ({
           ...prev,
           authState: "login",
@@ -279,68 +359,92 @@ export default function Home() {
     if (authState !== "authenticated") return
 
     const initializeTrends = async () => {
-      try {
-        console.log("[App] User authenticated, loading trends...")
-
-        const {
-          data: { user },
-        } = await supabase.auth.getUser()
-        if (!user) return
-
-        // Load all existing trends first
-        const { data: allTrends, error } = await supabase
-          .from("trends")
-          .select("*")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false })
-
-        if (error) throw error
-
-        const trends = (allTrends || []).map((item) => ({
-          id: item.id,
-          title: item.title,
-          summary: item.summary,
-          interpretation: item.interpretation,
-          category: item.category,
-          impact: item.impact,
-          detailedResearch: item.detailed_research,
-          prototypePrompt: item.prototype_prompt,
-          sources: item.sources,
-          isHeart: item.is_heart,
-          createdAt: new Date(item.created_at).getTime(),
-        }))
-
-        setGlobalTrends(trends)
-        setDebugInfo((prev) => ({
-          ...prev,
-          trendsCount: trends.length,
-          timestamp: new Date().toISOString(),
-        }))
-        console.log("[App] Loaded", trends.length, "existing trends")
-
-        const currentWeekAutomaticTrends = await checkCurrentWeekTrends()
-        console.log("[App] Current week automatic trends:", currentWeekAutomaticTrends.length)
-
-        if (trends.length === 0) {
-          console.log("[App] No existing trends found, bootstrapping initial trends...")
-          await bootstrapNewTrends([])
-        } else if (shouldRefreshTrends(currentWeekAutomaticTrends)) {
-          console.log(
-            "[App] Only",
-            currentWeekAutomaticTrends.length,
-            "automatic trends this week (need 3), bootstrapping new trends...",
-          )
-          await bootstrapNewTrends(trends.map((t) => t.title))
-        } else {
-          console.log(
-            "[App] Found",
-            currentWeekAutomaticTrends.length,
-            "automatic trends this week, no bootstrap needed",
-          )
-        }
-      } catch (error) {
-        console.error("[App] Error initializing trends:", error)
+      const win = typeof window !== "undefined" ? (window as any) : null
+      if (win?.__thryveBootstrapPromise) {
+        return win.__thryveBootstrapPromise
       }
+
+      const run = async () => {
+        const cachedTrends = getCachedTrends<any>()
+        if (cachedTrends.length > 0) {
+          setGlobalTrends(cachedTrends)
+        }
+
+        if (!isBrowserOnline()) {
+          return
+        }
+
+        try {
+          console.log("[App] User authenticated, loading trends...")
+
+          const {
+            data: { user },
+          } = await supabase.auth.getUser()
+          if (!user) return
+
+          // Load all existing trends first
+          const { data: allTrends, error } = await supabase
+            .from("trends")
+            .select("*")
+            .eq("user_id", user.id)
+            .order("created_at", { ascending: false })
+
+          if (error) throw error
+
+          const trends = (allTrends || []).map((item) => ({
+            id: item.id,
+            title: item.title,
+            summary: item.summary,
+            interpretation: item.interpretation,
+            category: item.category,
+            impact: item.impact,
+            detailedResearch: item.detailed_research,
+            prototypePrompt: item.prototype_prompt,
+            sources: item.sources,
+            isHeart: item.is_heart,
+            createdAt: new Date(item.created_at).getTime(),
+          }))
+
+          setGlobalTrends(trends)
+          saveCachedTrends(trends)
+          setDebugInfo((prev) => ({
+            ...prev,
+            trendsCount: trends.length,
+            timestamp: new Date().toISOString(),
+          }))
+          console.log("[App] Loaded", trends.length, "existing trends")
+
+          const currentWeekAutomaticTrends = await checkCurrentWeekTrends()
+          console.log("[App] Current week automatic trends:", currentWeekAutomaticTrends.length)
+
+          if (trends.length === 0) {
+            console.log("[App] No existing trends found, bootstrapping initial trends...")
+            await bootstrapNewTrends([])
+          } else if (shouldRefreshTrends(currentWeekAutomaticTrends, HOME_MIN_WEEKLY_TRENDS)) {
+            console.log(
+              "[App] Only",
+              currentWeekAutomaticTrends.length,
+              "automatic trends this week (need 3), bootstrapping new trends...",
+            )
+            await bootstrapNewTrends(trends.map((t) => t.title))
+          } else {
+            console.log(
+              "[App] Found",
+              currentWeekAutomaticTrends.length,
+              "automatic trends this week, no bootstrap needed",
+            )
+          }
+          if (win) win.__thryveResearchBootstrapped = true
+        } catch (error) {
+          console.error("[App] Error initializing trends:", error)
+        }
+      }
+
+      const p = run().finally(() => {
+        if (win) win.__thryveBootstrapPromise = null
+      })
+      if (win) win.__thryveBootstrapPromise = p
+      return p
     }
 
     const bootstrapNewTrends = async (existingTitles: string[]) => {
@@ -378,33 +482,25 @@ export default function Home() {
   }, [authState])
 
   useEffect(() => {
-    const resetAllScrollPositions = () => {
-      // Reset main screen container
-      if (screenContainerRef.current) {
-        screenContainerRef.current.scrollTop = 0
-      }
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev
+      const next = new Set(prev)
+      next.add(activeTab)
+      return next
+    })
 
-      // Reset window/document scroll position
-      window.scrollTo(0, 0)
-      document.documentElement.scrollTop = 0
-      document.body.scrollTop = 0
-
-      // Reset any other potential scroll containers
-      const scrollableElements = document.querySelectorAll("[data-chat-container], .overflow-y-auto, .overflow-auto")
-      scrollableElements.forEach((element) => {
-        if (element instanceof HTMLElement) {
-          element.scrollTop = 0
+    const container = screenContainerRef.current
+    const prevTab = prevActiveTabRef.current
+    if (container && prevTab !== activeTab) {
+      tabScrollRef.current[prevTab] = container.scrollTop
+      const savedTop = tabScrollRef.current[activeTab] ?? 0
+      requestAnimationFrame(() => {
+        if (screenContainerRef.current) {
+          screenContainerRef.current.scrollTop = savedTop
         }
       })
     }
-
-    // Immediate reset
-    resetAllScrollPositions()
-
-    // Delayed reset to handle any async rendering
-    const timeoutId = setTimeout(resetAllScrollPositions, 50)
-
-    return () => clearTimeout(timeoutId)
+    prevActiveTabRef.current = activeTab
   }, [activeTab])
 
   const renderAuthScreen = () => {
@@ -432,22 +528,42 @@ export default function Home() {
   }
 
   const renderScreen = () => {
-    switch (activeTab) {
-      case "prototypes":
-        return <PrototypesScreen />
-      case "trends":
-        return <TrendsScreen trends={globalTrends} onTrendsUpdated={refreshGlobalTrends} />
-      case "utilities":
-        return <UtilitiesScreen />
-      case "ai-chat":
-        return <AIChatScreen />
-      case "teams":
-        return <TeamsScreen />
-      case "profile":
-        return <ProfileScreen />
-      default:
-        return <PrototypesScreen />
-    }
+    const isVisited = (tab: string) => visitedTabs.has(tab) || activeTab === tab
+
+    return (
+      <>
+        {isVisited("prototypes") && (
+          <div className={activeTab === "prototypes" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "prototypes"}>
+            <PrototypesScreen />
+          </div>
+        )}
+        {isVisited("trends") && (
+          <div className={activeTab === "trends" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "trends"}>
+            <TrendsScreen trends={globalTrends} onTrendsUpdated={refreshGlobalTrends} />
+          </div>
+        )}
+        {isVisited("utilities") && (
+          <div className={activeTab === "utilities" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "utilities"}>
+            <UtilitiesScreen />
+          </div>
+        )}
+        {isVisited("ai-chat") && (
+          <div className={activeTab === "ai-chat" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "ai-chat"}>
+            <AIChatScreen />
+          </div>
+        )}
+        {isVisited("teams") && (
+          <div className={activeTab === "teams" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "teams"}>
+            <TeamsScreen />
+          </div>
+        )}
+        {isVisited("profile") && (
+          <div className={activeTab === "profile" ? "block min-h-full" : "hidden"} aria-hidden={activeTab !== "profile"}>
+            <ProfileScreen />
+          </div>
+        )}
+      </>
+    )
   }
 
   const refreshGlobalTrends = async () => {
@@ -480,6 +596,7 @@ export default function Home() {
       }))
 
       setGlobalTrends(trends)
+      saveCachedTrends(trends)
       console.log("[App] Refreshed global trends:", trends.length)
     } catch (error) {
       console.error("[App] Failed to refresh global trends:", error)
@@ -539,64 +656,52 @@ export default function Home() {
   }
 
   if (authState !== "authenticated") {
-    return <div className="animate-fade-in">{renderAuthScreen()}</div>
+    return <div>{renderAuthScreen()}</div>
+  }
+
+  const handleMobileProfileToggle = () => {
+    if (activeTab === "profile") {
+      setActiveTab(previousTabRef.current || "prototypes")
+    } else {
+      previousTabRef.current = activeTab
+      setActiveTab("profile")
+    }
   }
 
   return (
-  <div className="min-h-screen bg-gray-50 flex flex-col">
+  <div className="min-h-screen bg-white lg:bg-gray-50 flex flex-col">
       <div className="lg:flex lg:min-h-screen">
         <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
 
-    <div className="lg:flex-1 flex-1 relative lg:ml-64">{/* shift content right by sidebar width on desktop */}
-          {/* Mobile profile button (hidden on lg) */}
-          <div className="absolute top-3 right-4 z-30 lg:hidden">
-            <button
-              onClick={() => setShowProfileModal(true)}
-              className="p-2 rounded-full bg-white/90 backdrop-blur-sm border border-gray-200 shadow-sm hover:bg-white hover:shadow-md transition-all duration-200"
-            >
-              <User size={20} className="text-gray-700" />
-            </button>
-          </div>
+        <div className="lg:flex-1 flex-1 relative lg:ml-64 flex flex-col h-screen lg:h-auto">{/* shift content right by sidebar width on desktop */}
+          {/* Mobile iOS safe-area status bar shield */}
+          <div className="h-[env(safe-area-inset-top)] w-full bg-white shrink-0 lg:hidden" />
 
           <div
             ref={screenContainerRef}
-            className="lg:min-h-screen lg:bg-white lg:p-6 h-screen overflow-y-auto"
+            className="relative flex-1 lg:min-h-screen lg:bg-white lg:p-6 overflow-y-auto"
             style={{ scrollBehavior: "auto" }}
           >
+            {/* Mobile profile button inside header scroll flow (never hovers over scrolled switches) */}
+            <div className="absolute top-3 right-4 z-30 lg:hidden">
+              <button
+                onClick={handleMobileProfileToggle}
+                aria-label={activeTab === "profile" ? "Close profile" : "Open profile"}
+                aria-pressed={activeTab === "profile"}
+                className={`p-2 rounded-full border shadow-sm active:scale-95 ${
+                  activeTab === "profile"
+                    ? "bg-[#7A1216] text-white border-[#7A1216]"
+                    : "bg-white/95 backdrop-blur-sm text-gray-700 border-gray-200 hover:bg-white"
+                }`}
+              >
+                <User size={20} />
+              </button>
+            </div>
+
             {renderScreen()}
           </div>
         </div>
       </div>
-
-      <div className="lg:hidden">
-        <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
-      </div>
-
-      {/* Mobile Profile Modal */}
-      {showProfileModal && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/30 backdrop-blur-sm animate-fade-in"
-            onClick={() => setShowProfileModal(false)}
-          />
-          <div className="fixed inset-y-0 right-0 w-full max-w-sm bg-white z-50 shadow-xl flex flex-col animate-slide-in-right">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gradient-to-r from-red-50 to-rose-50">
-              <h2 className="text-lg font-semibold text-gray-800">Profile</h2>
-              <button
-                onClick={() => setShowProfileModal(false)}
-                className="p-2 rounded-full hover:bg-white transition-colors"
-              >
-                <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              <ProfileScreen />
-            </div>
-          </div>
-        </>
-      )}
     </div>
   )
 }

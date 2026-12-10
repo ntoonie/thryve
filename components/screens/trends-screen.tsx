@@ -10,9 +10,13 @@ import {
   Search,
   Heart,
   Share,
+  Check,
+  Trash2,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { TrendDetailsSheet } from "@/components/trend-details-sheet"
@@ -21,6 +25,9 @@ import { NewsSection } from "@/components/news/news-section"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { createClient } from "@/lib/supabase"
+import { canAutoGenerateMoreToday } from "@/lib/profile-prefs"
+import { TRENDS_SCREEN_MIN_WEEKLY_TRENDS, shouldRefreshTrends as hasFewerWeeklyTrends } from "@/lib/trend-refresh"
+import { isBrowserOnline } from "@/lib/offline-cache"
 
 interface DetailedResearch {
   keyInsights: {
@@ -86,21 +93,12 @@ const TRENDS_PER_PAGE = 3
 
 type SortOption = "newest" | "impact-high" | "impact-low" | "category" | "completed" | "saved"
 
-// Custom logger that sends logs to terminal via API
+// Local structured logger (avoid broken /api/debug endpoint calls)
 const terminalLog = async (message: string, data?: any) => {
-  try {
-    await fetch('/api/debug', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        message, 
-        data: data ? JSON.stringify(data, null, 2) : undefined,
-        timestamp: new Date().toISOString()
-      })
-    })
-  } catch (error) {
-    // Fallback to console if API fails
+  if (data !== undefined) {
     console.log(message, data)
+  } else {
+    console.log(message)
   }
 }
 
@@ -361,7 +359,7 @@ async function checkCurrentWeekTrends(): Promise<Trend[]> {
   try {
     await terminalLog("[checkCurrentWeekTrends] Starting current week trends check")
     const supabase = createClient()
-    
+
     // Get user with better error handling
     const { data: { user }, error: userError } = await supabase.auth.getUser()
 
@@ -435,7 +433,7 @@ async function checkCurrentWeekTrends(): Promise<Trend[]> {
     })
 
     if (error) {
-      await terminalLog("[checkCurrentWeekTrends] Current week query error:", { 
+      await terminalLog("[checkCurrentWeekTrends] Current week query error:", {
         error: error.message,
         code: error.code,
         details: error.details,
@@ -454,7 +452,7 @@ async function checkCurrentWeekTrends(): Promise<Trend[]> {
         createdAtTimestamp: createdAt,
         isThisWeek: createdAt >= sevenDaysAgo.getTime()
       })
-      
+
       return {
         id: item.id,
         title: item.title,
@@ -477,10 +475,10 @@ async function checkCurrentWeekTrends(): Promise<Trend[]> {
       trendDates: trends.map(t => new Date(t.createdAt).toISOString()),
       allAreAutomatic: trends.every(t => t.generationType === "automatic")
     })
-    
+
     return trends
   } catch (error) {
-    await terminalLog("[checkCurrentWeekTrends] Error checking current week trends:", { 
+    await terminalLog("[checkCurrentWeekTrends] Error checking current week trends:", {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined
     })
@@ -554,11 +552,11 @@ function isSimilarTitle(newTitle: string, existingTitles: string[]): boolean {
 }
 
 function shouldRefreshTrends(currentWeekTrends: Trend[]): boolean {
-  const result = currentWeekTrends.length < 1
+  const result = hasFewerWeeklyTrends(currentWeekTrends, TRENDS_SCREEN_MIN_WEEKLY_TRENDS)
   terminalLog("[shouldRefreshTrends] Decision logic:", {
     currentWeekTrendsCount: currentWeekTrends.length,
-    threshold: 1,
-    condition: `${currentWeekTrends.length} < 1`,
+    threshold: TRENDS_SCREEN_MIN_WEEKLY_TRENDS,
+    condition: `${currentWeekTrends.length} < ${TRENDS_SCREEN_MIN_WEEKLY_TRENDS}`,
     result: result,
     trendTitles: currentWeekTrends.map(t => t.title),
     trendGenerationTypes: currentWeekTrends.map(t => t.generationType)
@@ -612,7 +610,39 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
   const [searchingCategory, setSearchingCategory] = useState(false)
   const [completedCount, setCompletedCount] = useState(0)
   const [savedTrends, setSavedTrends] = useState<Set<string>>(new Set())
+  const [sharedTrendId, setSharedTrendId] = useState<string | null>(null)
+  const [confirmDeleteTrendId, setConfirmDeleteTrendId] = useState<string | null>(null)
   const [debugInfo, setDebugInfo] = useState<any>(null)
+
+  const handleDeleteTrend = async (trendId: string) => {
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from("trends").delete().eq("id", trendId)
+      if (error) throw error
+      setTrends((prev) => prev.filter((t) => t.id !== trendId))
+      toast.success("Trend removed")
+    } catch (error: any) {
+      console.error("[TrendsScreen] Failed to delete trend:", error)
+      toast.error(error?.message || "Failed to remove trend")
+    } finally {
+      setConfirmDeleteTrendId(null)
+    }
+  }
+
+  const handleShareTrend = async (trend: Trend) => {
+    const shareText = `${trend.title}\n\n${trend.summary}`
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: trend.title, text: shareText })
+      } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareText)
+      }
+      setSharedTrendId(trend.id)
+      setTimeout(() => setSharedTrendId((prev) => (prev === trend.id ? null : prev)), 2000)
+    } catch {
+      // User cancelled share or clipboard unavailable
+    }
+  }
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -644,9 +674,15 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         currentTrendsLength: trends.length
       })
 
-      // Prevent multiple executions
-      if (bootstrappedRef.current) {
-        await terminalLog("[TrendsScreen] Already bootstrapped, skipping auto-generation")
+      // Prevent multiple executions or duplicate bootstrap with Home
+      const win = typeof window !== "undefined" ? (window as any) : null
+      if (win?.__thryveBootstrapPromise) {
+        await win.__thryveBootstrapPromise
+      }
+      if (win?.__thryveResearchBootstrapped) {
+        bootstrappedRef.current = true
+      }
+      if (bootstrappedRef.current && trends.length > 0) {
         return
       }
 
@@ -663,12 +699,12 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         await terminalLog("[TrendsScreen] Loading trends from props:", { count: propTrends.length })
         const loadedTrends = propTrends.length > 0 ? propTrends : await loadTrendsFromSupabase()
         await terminalLog("[TrendsScreen] Total trends loaded:", { count: loadedTrends.length })
-        
+
         // Log detailed breakdown of loaded trends
         const automaticTrends = loadedTrends.filter(t => t.generationType === "automatic")
         const manualTrends = loadedTrends.filter(t => t.generationType === "manual")
         const unknownTrends = loadedTrends.filter(t => !t.generationType)
-        
+
         await terminalLog("[TrendsScreen] Trends breakdown:", {
           total: loadedTrends.length,
           automatic: automaticTrends.length,
@@ -681,7 +717,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         if (loadedTrends.length > 0) {
           setTrends(loadedTrends)
           setSavedTrends(new Set(loadedTrends.filter((t) => t.isHeart).map((t) => t.id)))
-          
+
           await terminalLog("[TrendsScreen] Checking if automatic trends need to be generated...")
           const currentWeekTrends = await checkCurrentWeekTrends()
           await terminalLog("📅 [TrendsScreen] Current week automatic trends analysis:", {
@@ -691,7 +727,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
             generationTypes: currentWeekTrends.map(t => t.generationType)
           })
 
-          const shouldRefresh = shouldRefreshTrends(currentWeekTrends)
+          const shouldRefresh = !win?.__thryveResearchBootstrapped && shouldRefreshTrends(currentWeekTrends)
           await terminalLog("[TrendsScreen] Should refresh decision:", {
             shouldRefresh,
             currentWeekCount: currentWeekTrends.length,
@@ -718,7 +754,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
           }
         } else {
           await terminalLog("[TrendsScreen] No trends found in database - checking for empty DB scenario")
-          
+
           try {
             const currentWeekTrends = await checkCurrentWeekTrends()
             await terminalLog("[TrendsScreen] Current week automatic trends (empty DB check):", {
@@ -752,7 +788,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         await terminalLog("[TrendsScreen] Failed to load trends:", { error: errMsg })
         bootstrappedRef.current = true
       }
-      
+
       await terminalLog("[TrendsScreen] useEffect completed - END")
     }
 
@@ -898,7 +934,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
         hasPrototypePrompt: !!trend.prototypePrompt,
         prototypePromptLength: trend.prototypePrompt?.length || 0
       })
-      
+
       console.log("[TrendsScreen] Auto-generating prototype for trend:", trend.title)
 
       if (!trend.prototypePrompt || trend.prototypePrompt.trim() === "") {
@@ -935,7 +971,7 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
       // SAFETY CHECK: Verify toggle is enabled before proceeding
       await terminalLog("[autoGeneratePrototypeFromTrend] SAFETY CHECK - Verifying toggle is enabled...")
       const isToggleEnabled = await checkAutoGeneratePrototypesEnabled()
-      
+
       await terminalLog("[autoGeneratePrototypeFromTrend] Toggle verification result:", {
         isEnabled: isToggleEnabled,
         shouldProceed: isToggleEnabled
@@ -946,6 +982,12 @@ function TrendsScreen({ trends: propTrends = [], onTrendsUpdated }: TrendsScreen
           trendTitle: trend.title,
           reason: "Auto-generate prototypes toggle is OFF - aborting generation"
         })
+        return
+      }
+
+      const limitCheck = await canAutoGenerateMoreToday(supabase, user.id)
+      if (!limitCheck.allowed) {
+        await terminalLog("[autoGeneratePrototypeFromTrend] Daily prototype limit reached", limitCheck)
         return
       }
 
@@ -1092,7 +1134,7 @@ Focus on creating a fully functional, production-ready prototype that users can 
             hasPrototypePrompt: !!updatedTrend.prototypePrompt,
             prototypePromptLength: updatedTrend.prototypePrompt?.length || 0
           })
-          
+
           console.log("[TrendsScreen] Checking if should auto-generate prototype for automatic trend")
           const shouldAutoGenerate = await checkAutoGeneratePrototypesEnabled()
 
@@ -1141,6 +1183,10 @@ Focus on creating a fully functional, production-ready prototype that users can 
   }
 
   async function searchForMoreTrends(count: number, generationType: "automatic" | "manual" = "manual") {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to search for new market trends.")
+      return
+    }
     await terminalLog("[searchForMoreTrends] CALLED with params:", {
       count,
       generationType,
@@ -1148,7 +1194,7 @@ Focus on creating a fully functional, production-ready prototype that users can 
       currentTrendsCount: trends.length,
       timestamp: new Date().toISOString()
     })
-    
+
     setSearchingMore(true)
     try {
       console.log(
@@ -1278,6 +1324,10 @@ Focus on creating a fully functional, production-ready prototype that users can 
 
   async function searchForCategoryTrends(searchTopic: string, count = 1) {
     if (!searchTopic.trim()) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to search trends by category.")
+      return
+    }
 
     setSearchingCategory(true)
     try {
@@ -1437,7 +1487,7 @@ Focus on creating a fully functional, production-ready prototype that users can 
         </div>
       </div>
 
-  <div className="px-4 lg:pl-8 xl:pl-12 space-y-6 pb-24 lg:pb-10">{/* extra bottom padding so pagination not hidden behind mobile nav */}
+      <div className="px-4 lg:pl-8 xl:pl-12 space-y-6 pb-24 lg:pb-10">{/* extra bottom padding so pagination not hidden behind mobile nav */}
         <Card className="shadow-sm border border-gray-200 bg-white">
           <CardContent className="p-4 space-y-4">
             <div className="space-y-1">
@@ -1545,126 +1595,147 @@ Focus on creating a fully functional, production-ready prototype that users can 
 
         <div className="space-y-4">
           <div className="space-y-4 lg:space-y-0 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:gap-6">
-          {paginatedTrends.map((trend) => {
-            return (
-              <Card key={trend.id} className="shadow-sm border border-gray-200 rounded-lg bg-white">
-                <CardContent className="p-4 space-y-4">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between">
-                      <h3 className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 leading-tight pr-2">{trend.title}</h3>
-                      <span className="text-xs text-gray-500 whitespace-nowrap">{formatDate(trend.createdAt)}</span>
+            {paginatedTrends.map((trend) => {
+              return (
+                <Card key={trend.id} className="shadow-sm border border-gray-200 rounded-lg bg-white">
+                  <CardContent className="p-4 space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between">
+                        <h3 className="text-lg lg:text-xl xl:text-2xl font-semibold text-gray-900 leading-tight pr-2">{trend.title}</h3>
+                        <span className="text-xs text-gray-500 whitespace-nowrap">{formatDate(trend.createdAt)}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-1 bg-purple-100 text-purple-700 text-xs rounded-full border border-purple-200">
+                          {trend.category}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-1 bg-purple-100 text-purple-700 text-xs rounded-full border border-purple-200">
-                        {trend.category}
-                      </span>
-                    </div>
-                  </div>
 
-                  <Card className="bg-yellow-50 border-yellow-200">
-                    <CardContent className="p-3 space-y-1">
-                      <h4 className="text-sm font-semibold text-yellow-900">Key Insight</h4>
-                      <p className="text-sm lg:text-base xl:text-lg text-yellow-800 leading-relaxed">
-                        {trend.summary || "AI will summarize market validation here."}
-                      </p>
-                    </CardContent>
-                  </Card>
+                    <Card className="bg-yellow-50 border-yellow-200">
+                      <CardContent className="p-3 space-y-1">
+                        <h4 className="text-sm font-semibold text-yellow-900">Key Insight</h4>
+                        <p className="text-sm lg:text-base xl:text-lg text-yellow-800 leading-relaxed">
+                          {trend.summary || "AI will summarize market validation here."}
+                        </p>
+                      </CardContent>
+                    </Card>
 
-                  <Card className="bg-purple-50 border-purple-200">
-                    <CardContent className="p-3 space-y-1">
-                      <h4 className="text-sm font-semibold text-purple-900">Business Implication</h4>
-                      <p className="text-sm lg:text-base xl:text-lg text-purple-800 leading-relaxed">
-                        {trend.interpretation || "Insights will appear here."}
-                      </p>
-                    </CardContent>
-                  </Card>
+                    <Card className="bg-purple-50 border-purple-200">
+                      <CardContent className="p-3 space-y-1">
+                        <h4 className="text-sm font-semibold text-purple-900">Business Implication</h4>
+                        <p className="text-sm lg:text-base xl:text-lg text-purple-800 leading-relaxed">
+                          {trend.interpretation || "Insights will appear here."}
+                        </p>
+                      </CardContent>
+                    </Card>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-gray-100">
-                    <div className="flex items-center gap-3">
-                      <button
-                        className="flex items-center gap-2 text-[#E0000A] hover:bg-red-50 px-4 py-3 rounded-lg transition-colors flex-1"
-                        onClick={() => {
-                          sessionStorage.setItem(
-                            "ai-chat-context",
-                            JSON.stringify({
-                              type: "trend",
-                              id: trend.id, // Added missing trend ID
-                              title: trend.title,
-                              category: trend.category,
-                              summary: trend.summary,
-                              interpretation: trend.interpretation,
-                            }),
-                          )
-                          window.dispatchEvent(new CustomEvent("switch-to-ai-chat"))
-                        }}
-                      >
-                        <img
-                          src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ask_yve_trends.svg"
-                          alt="AI Chat"
-                          className="w-8 h-8"
-                        />
-                        <span className="text-sm font-medium">Ask Yve anything</span>
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => toggleSaved(trend.id)}
-                        className="flex items-center gap-1 hover:bg-gray-50 px-3 py-2 rounded-lg transition-colors"
-                      >
-                        <Heart
-                          className={`w-6 h-6 transition-colors ${
-                            trend.isHeart ? "text-red-500 fill-red-500" : "text-gray-400 hover:text-red-400"
-                          }`}
-                        />
-                      </button>
-                      <Share className="w-6 h-6 text-gray-400 ml-2" />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 pt-2">
-                    {!trend.detailedResearch ? (
-                      <Button className="col-span-2 bg-gray-100 text-gray-400 cursor-not-allowed rounded-lg" disabled>
-                        <TrendingUp className="w-4 h-4 mr-2 animate-spin" />
-                        Analyzing...
-                      </Button>
-                    ) : (
-                      <>
-                        <Button
-                          variant="outline"
-                          className="bg-white border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 rounded-lg"
-                          onClick={() => setDetailsOpenFor(trend.id)}
-                        >
-                          View Details
-                        </Button>
-                        <Button
-                          className="bg-[#E0000A] hover:bg-red-700 text-white font-semibold rounded-lg"
+                    <div className="flex items-center justify-between pt-2 border-t border-gray-100">
+                      <div className="flex items-center gap-3">
+                        <button
+                          className="flex items-center gap-2 text-[#E0000A] hover:bg-red-50 px-4 py-3 rounded-lg transition-colors flex-1"
                           onClick={() => {
-                            console.log("[TRENDS-SCREEN] Generate Prototype clicked for trend:", trend.id)
-                            console.log("[TRENDS-SCREEN] Trend data analysis:")
-                            console.log(`   - Title: "${trend.title}"`)
-                            console.log(`   - Category: "${trend.category}"`)
-                            console.log(`   - Has prototypePrompt: ${!!trend.prototypePrompt}`)
-                            console.log(`   - PrototypePrompt length: ${trend.prototypePrompt?.length || 0}`)
-                            if (trend.prototypePrompt) {
-                              console.log(
-                                `   - PrototypePrompt preview: "${trend.prototypePrompt.substring(0, 200)}..."`,
-                              )
-                            } else {
-                              console.log("   - PrototypePrompt: null/undefined/empty")
-                            }
-                            console.log("🚀 [TRENDS-SCREEN] Opening PrototypePromptModal...")
-                            setPromptOpenFor(trend.id)
+                            sessionStorage.setItem(
+                              "ai-chat-context",
+                              JSON.stringify({
+                                type: "trend",
+                                id: trend.id,
+                                title: trend.title,
+                                category: trend.category,
+                                summary: trend.summary,
+                                interpretation: trend.interpretation,
+                                prototypePrompt: trend.prototypePrompt,
+                              }),
+                            )
+                            window.dispatchEvent(new CustomEvent("switch-to-ai-chat"))
                           }}
                         >
-                          Generate Prototype
+                          <img
+                            src="/assets/yve_splash_smile_1.svg"
+                            alt="AI Chat"
+                            className="w-8 h-8"
+                          />
+                          <span className="text-sm font-medium">Ask Yve anything</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => toggleSaved(trend.id)}
+                          className="flex items-center gap-1 hover:bg-gray-50 px-3 py-2 rounded-lg transition-colors"
+                        >
+                          <Heart
+                            className={`w-6 h-6 transition-colors ${trend.isHeart ? "text-red-500 fill-red-500" : "text-gray-400 hover:text-red-400"
+                              }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleShareTrend(trend)}
+                          title="Share trend"
+                          aria-label={`Share ${trend.title}`}
+                          className="flex items-center gap-1 hover:bg-gray-50 px-3 py-2 rounded-lg transition-colors"
+                        >
+                          {sharedTrendId === trend.id ? (
+                            <Check className="w-5 h-5 text-green-600" />
+                          ) : (
+                            <Share className="w-6 h-6 text-gray-400 hover:text-gray-600" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTrendId(trend.id)}
+                          title="Delete trend"
+                          aria-label={`Delete ${trend.title}`}
+                          className="flex items-center gap-1 hover:bg-red-50 px-2.5 py-2 rounded-lg transition-colors text-gray-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-5 h-5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-2">
+                      {!trend.detailedResearch ? (
+                        <Button className="col-span-2 bg-gray-100 text-gray-400 cursor-not-allowed rounded-lg" disabled>
+                          <TrendingUp className="w-4 h-4 mr-2 animate-spin" />
+                          Analyzing...
                         </Button>
-                      </>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })}
+                      ) : (
+                        <>
+                          <Button
+                            variant="outline"
+                            className="bg-white border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 rounded-lg"
+                            onClick={() => setDetailsOpenFor(trend.id)}
+                          >
+                            View Details
+                          </Button>
+                          <Button
+                            className="bg-[#E0000A] hover:bg-red-700 text-white font-semibold rounded-lg"
+                            onClick={() => {
+                              console.log("[TRENDS-SCREEN] Generate Prototype clicked for trend:", trend.id)
+                              console.log("[TRENDS-SCREEN] Trend data analysis:")
+                              console.log(`   - Title: "${trend.title}"`)
+                              console.log(`   - Category: "${trend.category}"`)
+                              console.log(`   - Has prototypePrompt: ${!!trend.prototypePrompt}`)
+                              console.log(`   - PrototypePrompt length: ${trend.prototypePrompt?.length || 0}`)
+                              if (trend.prototypePrompt) {
+                                console.log(
+                                  `   - PrototypePrompt preview: "${trend.prototypePrompt.substring(0, 200)}..."`,
+                                )
+                              } else {
+                                console.log("   - PrototypePrompt: null/undefined/empty")
+                              }
+                              console.log("🚀 [TRENDS-SCREEN] Opening PrototypePromptModal...")
+                              setPromptOpenFor(trend.id)
+                            }}
+                          >
+                            Generate Prototype
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            })}
           </div>
 
           {totalPages > 1 && (
@@ -1746,6 +1817,20 @@ Focus on creating a fully functional, production-ready prototype that users can 
           />
         )}
 
+        <ConfirmDialog
+          open={!!confirmDeleteTrendId}
+          onOpenChange={(open) => {
+            if (!open) setConfirmDeleteTrendId(null)
+          }}
+          title="Remove trend?"
+          description="This will remove the trend from your feed."
+          onConfirm={() => {
+            if (confirmDeleteTrendId) handleDeleteTrend(confirmDeleteTrendId)
+          }}
+          confirmLabel="Remove"
+          destructive
+        />
+
         <div className="mt-8">
           <NewsSection />
         </div>
@@ -1756,11 +1841,11 @@ Focus on creating a fully functional, production-ready prototype that users can 
 
 export { TrendsScreen }
 export default TrendsScreen
-;(() => {
-  if (typeof document !== "undefined" && !document.getElementById("progress-anim")) {
-    const style = document.createElement("style")
-    style.id = "progress-anim"
-    style.innerHTML = `
+  ; (() => {
+    if (typeof document !== "undefined" && !document.getElementById("progress-anim")) {
+      const style = document.createElement("style")
+      style.id = "progress-anim"
+      style.innerHTML = `
       @keyframes progress {
         0% { transform: translateX(-100%); }
         100% { transform: translateX(300%); }
@@ -1769,6 +1854,6 @@ export default TrendsScreen
         animation: progress 1.2s linear infinite;
       }
     `
-    document.head.appendChild(style)
-  }
-})()
+      document.head.appendChild(style)
+    }
+  })()

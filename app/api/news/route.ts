@@ -2,6 +2,8 @@
 import { NextResponse } from "next/server"
 import { generateWithFallback } from "@/lib/gemini"
 
+export const dynamic = "force-dynamic"
+export const revalidate = 0
 export const maxDuration = 45
 
 interface NewsItem {
@@ -16,7 +18,8 @@ interface NewsItem {
 export async function GET() {
   try {
     const TAVILY_API_KEY = process.env.TAVILY_API_KEY
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY
+    const GEMINI_API_KEY =
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2
 
     if (!TAVILY_API_KEY || !GEMINI_API_KEY) {
       return NextResponse.json({
@@ -121,7 +124,10 @@ Return ONLY the raw JSON array without markdown formatting.`
         publishedAt: item.publishedAt || "Recently",
       }))
 
-    return NextResponse.json({ items: validItems })
+    return NextResponse.json(
+      { items: validItems },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } },
+    )
   } catch (error: any) {
     console.error("[/api/news] Error fetching news:", error)
     return NextResponse.json({ items: [], error: error.message || "Failed to load news" })

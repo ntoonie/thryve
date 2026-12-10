@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabase"
 import Image from "next/image"
 import { useState } from "react"
 import { Eye, EyeOff, Lock, Mail } from "lucide-react"
+import { isLoginFormComplete } from "@/lib/validation"
 
 interface LoginScreenProps {
   onLogin: () => void
@@ -19,8 +20,7 @@ export default function LoginScreen({ onLogin, onSwitchToRegister, onForgotPassw
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState("")
 
-  const isValidEmail = (v: string) => /\S+@\S+\.\S+/.test(v)
-  const isFormComplete = isValidEmail(email) && password.trim().length > 0
+  const isFormComplete = isLoginFormComplete(email, password)
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -202,11 +202,21 @@ export default function LoginScreen({ onLogin, onSwitchToRegister, onForgotPassw
             {/* Terms note */}
             <p className="mt-5 mb-2 px-1 text-center text-xs leading-5 text-gray-600">
               By creating an account or signing you agree to our{" "}
-              <a href="#" className="font-semibold text-[#C63838] hover:underline">
+              <a
+                href="/terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#C63838] hover:underline"
+              >
                 Terms &amp; Conditions
               </a>{" "}
               and{" "}
-              <a href="#" className="font-semibold text-gray-800 hover:underline">
+              <a
+                href="/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-gray-800 hover:underline"
+              >
                 privacy policy
               </a>
             </p>

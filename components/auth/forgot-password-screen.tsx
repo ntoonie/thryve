@@ -1,10 +1,12 @@
 "use client"
 
 import { useState } from "react"
-import { Mail, ArrowLeft, CheckCircle } from "lucide-react"
+import { Mail, ArrowLeft, CheckCircle, AlertCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { supabase } from "@/lib/supabase"
+import { isValidEmail } from "@/lib/validation"
 
 interface ForgotPasswordScreenProps {
   onBackToLogin: () => void
@@ -14,14 +16,32 @@ export function ForgotPasswordScreen({ onBackToLogin }: ForgotPasswordScreenProp
   const [email, setEmail] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   const [isEmailSent, setIsEmailSent] = useState(false)
+  const [error, setError] = useState("")
 
   const handleResetPassword = async () => {
+    const trimmed = email.trim()
+    if (!isValidEmail(trimmed)) {
+      setError("Please enter a valid email address.")
+      return
+    }
+
     setIsLoading(true)
-    // Simulate API call
-    setTimeout(() => {
-      setIsLoading(false)
+    setError("")
+    try {
+      const redirectTo = typeof window !== "undefined" ? window.location.origin : undefined
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmed, {
+        ...(redirectTo ? { redirectTo } : {}),
+      })
+      if (resetError) {
+        setError(resetError.message || "Failed to send password reset email.")
+        return
+      }
       setIsEmailSent(true)
-    }, 1500)
+    } catch (err: any) {
+      setError(err?.message || "Failed to send password reset email.")
+    } finally {
+      setIsLoading(false)
+    }
   }
 
   if (isEmailSent) {
@@ -63,7 +83,7 @@ export function ForgotPasswordScreen({ onBackToLogin }: ForgotPasswordScreenProp
         {/* Header */}
         <div className="text-center text-white">
           <div className="w-16 h-16 bg-white rounded-full flex items-center justify-center mx-auto mb-4">
-            <span className="text-[#7A1216] font-bold text-xl">B</span>
+            <span className="text-[#7A1216] font-bold text-xl">T</span>
           </div>
           <h1 className="text-2xl font-bold mb-2">Reset Password</h1>
           <p className="text-red-100">Enter your email to receive reset instructions</p>
@@ -76,6 +96,12 @@ export function ForgotPasswordScreen({ onBackToLogin }: ForgotPasswordScreenProp
             <p className="text-center text-gray-600 text-sm">No worries, we'll send you reset instructions</p>
           </CardHeader>
           <CardContent className="space-y-6">
+            {error && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-sm text-red-700">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
             {/* Email Input */}
             <div className="space-y-2">
               <label htmlFor="email" className="text-sm font-medium text-gray-700">
@@ -88,7 +114,10 @@ export function ForgotPasswordScreen({ onBackToLogin }: ForgotPasswordScreenProp
                   type="email"
                   placeholder="name@example.com"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value)
+                    if (error) setError("")
+                  }}
                   className="pl-10 h-12"
                 />
               </div>

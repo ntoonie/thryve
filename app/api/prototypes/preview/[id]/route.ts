@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createClient as createSupabaseClient } from "@supabase/supabase-js"
+import { sanitizePreviewHtml } from "@/lib/html-preview"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -74,14 +75,11 @@ export async function GET(
       )
     }
 
-    const html = prototype.prototype_code || `<!DOCTYPE html>
-      <html>
-      <head><title>${prototype.title}</title><script src="https://cdn.tailwindcss.com"></script></head>
-      <body class="p-8 font-sans">
-        <h1 class="text-2xl font-bold text-slate-900">${prototype.title}</h1>
-        <p class="text-slate-600 mt-2">${prototype.description || ""}</p>
-      </body>
-      </html>`
+    const html = sanitizePreviewHtml(prototype.prototype_code, {
+      title: prototype.title,
+      subtitle: prototype.description || "",
+      kind: "prototype",
+    })
 
     return new NextResponse(html, {
       status: 200,

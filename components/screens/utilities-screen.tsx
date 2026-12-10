@@ -2,14 +2,24 @@
 
 import type React from "react"
 import { useState, useRef, useEffect, useMemo } from "react"
-import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown } from "lucide-react"
+import { FileSpreadsheet, BarChart3, RefreshCw, Search, ArrowUpDown, History, Trash2, Copy, Check, FolderPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
+import { toast } from "sonner"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { ShareToWorkspaceModal } from "@/components/share-to-workspace-modal"
 import { DashboardBrowserModal } from "@/components/dashboard-browser-modal"
+import { readSpreadsheetFileAsCsv } from "@/lib/spreadsheet"
 import { supabase } from "@/lib/supabase"
+import {
+  getCachedUtilities,
+  isBrowserOnline,
+  prewarmOfflineUrls,
+  saveCachedUtilities,
+} from "@/lib/offline-cache"
 
 interface UploadedFile {
   id: string
@@ -49,20 +59,32 @@ function checkIsDashboardExpired(item: { dashboard_expires_at?: string | null })
   return new Date(item.dashboard_expires_at).getTime() < Date.now()
 }
 
+function normalizeDashboardUrl(url: string): string {
+  if (!url) return url
+  if (url.startsWith("/") || url.startsWith("http://") || url.startsWith("https://")) {
+    return url
+  }
+  return `https://${url}`
+}
+
 type SortOption = "newest" | "oldest" | "name" | "size" | "status"
 
 export function UtilitiesScreen() {
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([])
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>(() => getCachedUtilities<UploadedFile>())
   const [dashboardUrl, setDashboardUrl] = useState<string | null>(null)
   const [dashboardFileName, setDashboardFileName] = useState<string>("")
   const [clickedAskYve, setClickedAskYve] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState<boolean>(() => getCachedUtilities<UploadedFile>().length === 0)
   const [showVersionHistory, setShowVersionHistory] = useState<string | null>(null)
   const [versions, setVersions] = useState<any[]>([])
   const [redeployingFiles, setRedeployingFiles] = useState<Set<string>>(new Set())
   const [searchQuery, setSearchQuery] = useState("")
   const [sortBy, setSortBy] = useState<SortOption>("newest")
   const [deployingVersions, setDeployingVersions] = useState<Set<string>>(new Set())
+  const [viewingVersionCode, setViewingVersionCode] = useState<{ versionNumber: number; code: string } | null>(null)
+  const [copiedVersionCode, setCopiedVersionCode] = useState(false)
+  const [confirmDeleteFile, setConfirmDeleteFile] = useState<UploadedFile | null>(null)
+  const [shareDashboardFile, setShareDashboardFile] = useState<UploadedFile | null>(null)
 
   const [isUploading, setIsUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -70,9 +92,10 @@ export function UtilitiesScreen() {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Load utilities on component mount
+  // Load utilities on component mount (silently if already cached)
   useEffect(() => {
-    loadExistingUtilities()
+    const hasCached = getCachedUtilities<UploadedFile>().length > 0
+    loadExistingUtilities(hasCached)
   }, [])
 
   // Handle view dashboard request from AI chat or switch-to-utilities event
@@ -84,11 +107,7 @@ export function UtilitiesScreen() {
         if (utility) {
           sessionStorage.removeItem("view-utility-dashboard")
           if (utility.dashboardUrl && !utility.isExpired) {
-            let cleanUrl = utility.dashboardUrl
-            if (!cleanUrl.startsWith("/") && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-              cleanUrl = `https://${cleanUrl}`
-            }
-            setDashboardUrl(cleanUrl)
+            setDashboardUrl(normalizeDashboardUrl(utility.dashboardUrl))
             setDashboardFileName(utility.name)
           } else if (utility.generatedCode) {
             handleRedeployDashboard(utility)
@@ -99,7 +118,10 @@ export function UtilitiesScreen() {
 
     handlePendingDashboard()
 
-    const eventHandler = () => handlePendingDashboard()
+    const eventHandler = () => {
+      handlePendingDashboard()
+      loadExistingUtilities(true)
+    }
     window.addEventListener("switch-to-utilities", eventHandler)
 
     return () => {
@@ -107,9 +129,17 @@ export function UtilitiesScreen() {
     }
   }, [uploadedFiles])
 
-  const loadExistingUtilities = async () => {
+  const loadExistingUtilities = async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
+      if (!isBrowserOnline()) {
+        const cached = getCachedUtilities<UploadedFile>()
+        if (cached.length > 0) {
+          setUploadedFiles(cached)
+        }
+        return
+      }
+
       const {
         data: { session },
       } = await supabase.auth.getSession()
@@ -149,8 +179,18 @@ export function UtilitiesScreen() {
       }))
 
       setUploadedFiles(utilities)
+      saveCachedUtilities(utilities)
+      prewarmOfflineUrls(
+        utilities
+          .filter((u) => u.status === "ready")
+          .map((u) => u.dashboardUrl || `/api/utilities/dashboard/${u.id}`),
+      )
     } catch (error) {
       console.error("[Utilities] Error loading utilities:", error)
+      const cached = getCachedUtilities<UploadedFile>()
+      if (cached.length > 0) {
+        setUploadedFiles(cached)
+      }
     } finally {
       setLoading(false)
     }
@@ -158,6 +198,10 @@ export function UtilitiesScreen() {
 
   const processFile = async (file: File) => {
     if (!file) return
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to analyze new datasets.")
+      return
+    }
 
     console.log("[Utilities] Processing file for analysis:", file.name, file.size)
     setIsUploading(true)
@@ -177,12 +221,7 @@ export function UtilitiesScreen() {
     setUploadedFiles((prev) => [tempFile, ...prev])
 
     try {
-      const csvData = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result as string)
-        reader.onerror = () => reject(new Error("Failed to read file contents"))
-        reader.readAsText(file)
-      })
+      const csvData = await readSpreadsheetFileAsCsv(file)
 
       const {
         data: { session },
@@ -287,14 +326,14 @@ export function UtilitiesScreen() {
           prev.map((f) =>
             f.id === utilityId
               ? {
-                  ...f,
-                  status: "ready",
-                  charts: Math.floor(Math.random() * 5) + 3,
-                  dashboardUrl: result.dashboardUrl,
-                  dashboardExpiresAt: expiresAt,
-                  isExpired: false,
-                  generatedCode: result.generatedCode || cachedCode,
-                }
+                ...f,
+                status: "ready",
+                charts: Math.floor(Math.random() * 5) + 3,
+                dashboardUrl: result.dashboardUrl,
+                dashboardExpiresAt: expiresAt,
+                isExpired: false,
+                generatedCode: result.generatedCode || cachedCode,
+              }
               : f,
           ),
         )
@@ -314,10 +353,10 @@ export function UtilitiesScreen() {
           prev.map((f) =>
             f.id === utilityId
               ? {
-                  ...f,
-                  status: "error",
-                  generatedCode: result.generatedCode,
-                }
+                ...f,
+                status: "error",
+                generatedCode: result.generatedCode,
+              }
               : f,
           ),
         )
@@ -344,15 +383,7 @@ export function UtilitiesScreen() {
 
   const handleViewDashboard = (file: UploadedFile) => {
     if (file.dashboardUrl) {
-      console.log("Opening existing dashboard:", file.dashboardUrl)
-      
-      // Ensure the URL is properly formatted as an absolute URL
-      let cleanUrl = file.dashboardUrl
-      if (!cleanUrl.startsWith('/') && !cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-        cleanUrl = `https://${cleanUrl}`
-      }
-      
-      console.log("Cleaned dashboard URL:", cleanUrl)
+      const cleanUrl = normalizeDashboardUrl(file.dashboardUrl)
       setDashboardUrl(cleanUrl)
       setDashboardFileName(file.name)
     } else {
@@ -435,22 +466,17 @@ export function UtilitiesScreen() {
           prev.map((f) =>
             f.id === file.id
               ? {
-                  ...f,
-                  status: "ready",
-                  dashboardUrl: result.dashboardUrl,
-                  dashboardExpiresAt: expiresAt,
-                  isExpired: false,
-                }
+                ...f,
+                status: "ready",
+                dashboardUrl: result.dashboardUrl,
+                dashboardExpiresAt: expiresAt,
+                isExpired: false,
+              }
               : f,
           ),
         )
 
-        // Ensure the URL is properly formatted before setting state
-        let cleanUrl = result.dashboardUrl
-        if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-          cleanUrl = `https://${cleanUrl}`
-        }
-        setDashboardUrl(cleanUrl)
+        setDashboardUrl(normalizeDashboardUrl(result.dashboardUrl))
         setDashboardFileName(file.name)
       } else if (result.canRetry) {
         console.log("E2B deployment still failing, keeping redeploy option available")
@@ -467,10 +493,10 @@ export function UtilitiesScreen() {
           prev.map((f) =>
             f.id === file.id
               ? {
-                  ...f,
-                  status: "error",
-                  generatedCode: result.generatedCode || cachedCode,
-                }
+                ...f,
+                status: "error",
+                generatedCode: result.generatedCode || cachedCode,
+              }
               : f,
           ),
         )
@@ -529,187 +555,113 @@ export function UtilitiesScreen() {
 
   const loadVersionHistory = async (utilityId: string) => {
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-      if (!user) return
-
-      // Get the main utility data (this is v1)
-      const { data: utilityData, error: utilityError } = await supabase
-        .from("utilities")
-        .select("*")
-        .eq("id", utilityId)
-        .eq("user_id", user.id)
-        .single()
-
-      if (utilityError) throw utilityError
-
-      // Get additional versions (v2 and above)
-      const { data: versionData, error: versionError } = await supabase.rpc("get_utility_versions", {
-        utility_uuid: utilityId,
-        user_uuid: user.id,
+      const res = await fetch(`/api/utilities?versionsFor=${encodeURIComponent(utilityId)}`, {
+        cache: "no-store",
       })
-
-      if (versionError) throw versionError
-
-      // Combine the data: main utility is v1, then additional versions
-      const allVersions = []
-
-      // Add the main utility as v1
-      if (utilityData) {
-        allVersions.push({
-          id: utilityData.id, // Use utility ID for main version
-          version_number: 1,
-          version_description: "Initial version",
-          generated_code: utilityData.generated_code,
-          dashboard_url: utilityData.dashboard_url,
-          sandbox_id: utilityData.sandbox_id,
-          dashboard_expires_at: utilityData.dashboard_expires_at,
-          is_deployed: utilityData.status === 'ready' && !!utilityData.dashboard_url, // Check if utility is deployed
-          created_at: utilityData.created_at,
-          deployed_at: utilityData.dashboard_expires_at ? utilityData.created_at : null,
-          relative_time: new Date(utilityData.created_at).toLocaleDateString(),
-          is_main_version: true // Flag to identify this is from utilities table
-        })
+      const json = await res.json()
+      if (res.ok && Array.isArray(json.versions) && json.versions.length > 0) {
+        setVersions(json.versions)
+        setShowVersionHistory(utilityId)
+        return
       }
 
-      // Add additional versions (v2+)
-      if (versionData && versionData.length > 0) {
-        allVersions.push(
-          ...versionData.map((v: any) => ({
-            ...v,
-            is_main_version: false,
-          }))
-        )
-      }
-
-      // Sort by version number (descending)
-      allVersions.sort((a, b) => b.version_number - a.version_number)
-
-      setVersions(allVersions)
+      // Fallback single initial entry from client state if storage is empty
+      const utility = uploadedFiles.find((f) => f.id === utilityId)
+      setVersions(
+        utility
+          ? [
+              {
+                id: `v1-${utility.id}`,
+                utility_id: utility.id,
+                version_number: 1,
+                version_description: "Initial AI-generated dashboard",
+                generated_code: utility.generatedCode || "",
+                dashboard_url: utility.dashboardUrl || `/api/utilities/dashboard/${utility.id}`,
+                is_deployed: utility.status === "ready",
+                relative_time: utility.uploadedAt || "Recently",
+              },
+            ]
+          : [],
+      )
       setShowVersionHistory(utilityId)
     } catch (error) {
       console.error("Error loading version history:", error)
     }
   }
 
-  const deploySpecificVersion = async (utilityId: string, versionId: string) => {
+  const handleDeleteUtility = async (file: UploadedFile) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to delete datasets.")
+      setConfirmDeleteFile(null)
+      return
+    }
     try {
-      setDeployingVersions(prev => new Set(prev).add(versionId))
-      
-      // Check if this is the main version (v1) by checking if versionId equals utilityId
-      const isMainVersion = versionId === utilityId
-      
-      let response
-      if (isMainVersion) {
-        // For main version (v1), deploy using the main utility code
-        const utility = uploadedFiles.find(f => f.id === utilityId)
-        if (!utility || !utility.generatedCode) {
-          throw new Error("No code found for main version")
-        }
-        
-        response = await fetch("/api/generate-dashboard", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            utilityId: utilityId,
-            fileName: utility.name,
-            generatedCode: utility.generatedCode,
-            isRedeployment: true,
-          }),
-        })
+      const res = await fetch(`/api/utilities?id=${encodeURIComponent(file.id)}`, { method: "DELETE" })
+      if (res.ok) {
+        setUploadedFiles((prev) => prev.filter((f) => f.id !== file.id))
+        toast.success(`Deleted "${file.name}"`)
       } else {
-        // For additional versions (v2+), get the version data first
-        const versionData = versions.find(v => v.id === versionId)
-        const utility = uploadedFiles.find(f => f.id === utilityId)
-        
-        if (!versionData || !utility) {
-          throw new Error("Version or utility data not found")
-        }
-        
-        response = await fetch("/api/ai-chat/utilities", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "deploy_version",
-            utility_id: utilityId,
-            version_id: versionId,
-            versionData: versionData,
-            utilityData: { file_name: utility.name }
-          }),
-        })
+        throw new Error("Failed to delete dataset")
       }
+    } catch (error: any) {
+      console.error("Error deleting utility:", error)
+      toast.error(error?.message || "Failed to delete dataset")
+    } finally {
+      setConfirmDeleteFile(null)
+    }
+  }
+
+  const deploySpecificVersion = async (utilityId: string, versionId: string) => {
+    if (!isBrowserOnline()) {
+      toast.error("You are offline. Reconnect to deploy dashboard versions.")
+      return
+    }
+    try {
+      setDeployingVersions((prev) => new Set(prev).add(versionId))
+
+      const utility = uploadedFiles.find((f) => f.id === utilityId)
+      const versionData = versions.find((v) => v.id === versionId)
+      if (!utility || !versionData) {
+        throw new Error("Version or utility data not found")
+      }
+
+      const codeToDeploy = versionData.generated_code || utility.generatedCode
+      if (!codeToDeploy) {
+        throw new Error("No code found for this version")
+      }
+
+      const response = await fetch("/api/generate-dashboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          utilityId,
+          fileName: utility.name,
+          generatedCode: codeToDeploy,
+          isRedeployment: true,
+          versionId,
+        }),
+      })
 
       const result = await response.json()
 
       if (result.success) {
-        // If this is a version deployment (not main), handle database updates
-        if (!isMainVersion && result.dashboardUrl) {
-          // Calculate expiration time (1 hour from now)
-          const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
-
-          // Update database with client-side authentication
-          // Mark all versions as not deployed first
-          await supabase
-            .from("utility_versions")
-            .update({
-              is_deployed: false,
-              dashboard_url: null,
-              sandbox_id: null,
-              dashboard_expires_at: null,
-            })
-            .eq("utility_id", utilityId)
-
-          // Mark this specific version as deployed
-          await supabase
-            .from("utility_versions")
-            .update({
-              is_deployed: true,
-              dashboard_url: result.dashboardUrl,
-              sandbox_id: result.sandboxId,
-              deployed_at: new Date().toISOString(),
-              dashboard_expires_at: expiresAt,
-            })
-            .eq("id", versionId)
-
-          // Also update the main utilities table
-          await supabase
-            .from("utilities")
-            .update({
-              status: "ready",
-              dashboard_url: result.dashboardUrl,
-              sandbox_id: result.sandboxId,
-              dashboard_expires_at: expiresAt,
-              error_message: null,
-            })
-            .eq("id", utilityId)
-        }
-        
         await loadExistingUtilities()
-        // Reload version history to update deployment status
         await loadVersionHistory(utilityId)
 
         if (result.dashboardUrl) {
-          const utility = uploadedFiles.find((f) => f.id === utilityId)
-          if (utility) {
-            // Ensure the URL is properly formatted before setting state
-            let cleanUrl = result.dashboardUrl
-            if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-              cleanUrl = `https://${cleanUrl}`
-            }
-            setDashboardUrl(cleanUrl)
-            setDashboardFileName(utility.name)
-          }
+          setDashboardUrl(normalizeDashboardUrl(result.dashboardUrl))
+          setDashboardFileName(utility.name)
         }
+        toast.success("Dashboard version deployed")
       } else {
         console.error("Error deploying version:", result.error)
-        alert("Failed to deploy version: " + (result.error || "Unknown error"))
+        toast.error("Failed to deploy version: " + (result.error || "Unknown error"))
       }
     } catch (error) {
       console.error("Error deploying version:", error)
-      alert("Failed to deploy version. Please try again.")
+      toast.error("Failed to deploy version. Please try again.")
     } finally {
-      setDeployingVersions(prev => {
+      setDeployingVersions((prev) => {
         const newSet = new Set(prev)
         newSet.delete(versionId)
         return newSet
@@ -767,17 +719,23 @@ export function UtilitiesScreen() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="text-center">
-          <RefreshCw className="w-8 h-8 text-[#E0000A] animate-spin mx-auto mb-4" />
-          <p className="text-gray-600">Loading utilities...</p>
+      <div className="min-h-screen bg-white px-4 lg:pl-8 xl:pl-12 pt-10 pb-20 space-y-6">
+        <div className="h-44 rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="rounded-lg border border-gray-200 p-4 space-y-3">
+              <div className="h-5 w-1/2 bg-gray-100 rounded animate-pulse" />
+              <div className="h-16 w-full bg-gray-100 rounded animate-pulse" />
+              <div className="h-9 w-full bg-gray-100 rounded animate-pulse" />
+            </div>
+          ))}
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-white pb-1">
+    <div className="min-h-screen bg-white pb-28 lg:pb-10">
       <div className="px-2 py-5 bg-white">
         <div className="h-16 flex items-center justify-center mb-4">
           <img
@@ -788,7 +746,7 @@ export function UtilitiesScreen() {
         </div>
       </div>
 
-  <div className="px-4 lg:pl-8 xl:pl-12 space-y-6">
+      <div className="px-4 lg:pl-8 xl:pl-12 space-y-6">
         <div className="text-left">
           <h1 className="text-2xl lg:text-3xl xl:text-4xl font-bold text-[#E0000A] mb-2">Interactive Dashboard</h1>
           <p className="text-gray-500 lg:text-lg xl:text-xl">Upload and visualize your data with AI insights</p>
@@ -811,9 +769,8 @@ export function UtilitiesScreen() {
               const file = e.dataTransfer.files?.[0];
               if (file) processFile(file);
             }}
-            className={`border-2 border-dashed rounded-xl p-8 text-center transition-colors ${
-              isDragOver ? "border-red-600 bg-red-50/50" : "border-[#E0000A] bg-gray-50 hover:bg-gray-100/50"
-            }`}
+            className={`border-2 border-dashed rounded-xl p-8 text-center transition-colors ${isDragOver ? "border-red-600 bg-red-50/50" : "border-[#E0000A] bg-gray-50 hover:bg-gray-100/50"
+              }`}
           >
             <div className="mb-4">
               <div className="w-12 h-12 mx-auto mb-4">
@@ -867,7 +824,7 @@ export function UtilitiesScreen() {
           </div>
         </div>
 
-        <div className="max-w-md mx-auto">
+        <div className="w-full">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg lg:text-2xl xl:text-3xl font-semibold text-gray-900">Recent Files</h2>
             <div className="flex items-center gap-2">
@@ -907,56 +864,205 @@ export function UtilitiesScreen() {
             <div className="space-y-4 lg:space-y-0 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:gap-6">
               {filteredAndSortedFiles.map((file) => (
                 <Card key={file.id} className="shadow-sm border border-gray-200 rounded-lg mb-4 lg:mb-0">
-              <CardContent className="p-4">
-                <div className="flex items-start gap-3 mb-4">
-                  <div className="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <FileSpreadsheet className="w-5 h-5 text-[#E0000A]" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-medium text-gray-900 truncate text-base lg:text-lg xl:text-xl">{file.name}</h3>
-                    <p className="text-sm lg:text-base text-gray-500">
-                      {file.size} • {file.uploadedAt}
-                    </p>
-                  </div>
-                  {file.status === "ready" && (
-                    <Badge className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">Ready</Badge>
-                  )}
-                  {file.status === "error" && (
-                    <Badge className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded-full">Error</Badge>
-                  )}
-                  {file.status === "expired" && (
-                    <Badge className="bg-gray-100 text-gray-800 text-xs px-2 py-1 rounded-full">Expired</Badge>
-                  )}
-                </div>
-
-                {file.status === "ready" && (
-                  <>
-                    <div className="bg-green-50 rounded-lg p-3 mb-4">
-                      <div className="flex items-center gap-2">
-                        <BarChart3 className="w-4 h-4 text-green-600" />
-                        <div className="flex-1">
-                          <p className="text-sm lg:text-base xl:text-lg font-medium text-green-900">{file.charts} charts generated</p>
-                          <p className="text-xs lg:text-sm xl:text-base text-green-700">AI analysis complete</p>
-                        </div>
-                        {file.hasVersions && (
+                  <CardContent className="p-4">
+                    <div className="flex items-start gap-3 mb-4">
+                      <div className="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                        <FileSpreadsheet className="w-5 h-5 text-[#E0000A]" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <h3 className="font-medium text-gray-900 truncate text-base lg:text-lg xl:text-xl">{file.name}</h3>
+                        <p className="text-sm lg:text-base text-gray-500">
+                          {file.size} • {file.uploadedAt}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {file.status === "ready" && (
+                          <Badge className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">Ready</Badge>
+                        )}
+                        {file.status === "error" && (
+                          <Badge className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded-full">Error</Badge>
+                        )}
+                        {file.status === "expired" && (
+                          <Badge className="bg-gray-100 text-gray-800 text-xs px-2 py-1 rounded-full">Expired</Badge>
+                        )}
+                        {file.status !== "generating-dashboard" && (
                           <Button
                             variant="ghost"
-                            size="sm"
-                            onClick={() => loadVersionHistory(file.id)}
-                            className="text-xs text-green-700 hover:text-green-900 hover:bg-green-100"
+                            size="icon"
+                            onClick={() => setConfirmDeleteFile(file)}
+                            title="Delete dataset"
+                            className="h-7 w-7 text-gray-400 hover:text-red-600 hover:bg-red-50"
                           >
-                            v{file.currentVersion} ({file.totalVersions} versions)
+                            <Trash2 className="w-4 h-4" />
                           </Button>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex gap-2">
-                      {isDashboardExpiredCheck(file) ? (
+                    {file.status === "ready" && (
+                      <>
+                        <div className="bg-green-50 rounded-lg p-3 mb-4">
+                          <div className="flex items-center gap-2">
+                            <BarChart3 className="w-4 h-4 text-green-600" />
+                            <div className="flex-1">
+                              <p className="text-sm lg:text-base xl:text-lg font-medium text-green-900">{file.charts} charts generated</p>
+                              <p className="text-xs lg:text-sm xl:text-base text-green-700">AI analysis complete</p>
+                            </div>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => loadVersionHistory(file.id)}
+                              title="View version history"
+                              className="text-xs text-green-700 hover:text-green-900 hover:bg-green-100 gap-1"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                              History
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex gap-2">
+                          {isDashboardExpiredCheck(file) ? (
+                            <Button
+                              onClick={() => handleRedeployDashboard(file)}
+                              disabled={redeployingFiles.has(file.id)}
+                              className="flex-1 bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
+                            >
+                              {redeployingFiles.has(file.id) ? (
+                                <>
+                                  <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                                  Redeploying...
+                                </>
+                              ) : (
+                                "Redeploy Dashboard"
+                              )}
+                            </Button>
+                          ) : (
+                            <Button
+                              onClick={() => handleViewDashboard(file)}
+                              className="flex-1 bg-[#E0000A] hover:bg-red-700 text-white rounded-lg"
+                            >
+                              View Dashboard
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            className={`flex-1 border-gray-300 text-gray-700 rounded-lg bg-transparent flex items-center gap-2 transition-colors ${clickedAskYve === file.id ? "bg-[#E0000A] text-white border-[#E0000A]" : ""
+                              }`}
+                            onClick={() => {
+                              setClickedAskYve(file.id)
+                              setTimeout(() => setClickedAskYve(null), 200)
+                              handleAskYve(file)
+                            }}
+                          >
+                            <img
+                              src="/assets/yve_splash_smile_1.svg"
+                              alt="Ask Yve"
+                              className="w-4 h-4"
+                            />
+                            Ask Yve
+                          </Button>
+                          {file.dashboardUrl && (
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              onClick={() => setShareDashboardFile(file)}
+                              title="Share to Workspace"
+                              className="border-gray-300 text-gray-600 hover:text-red-600 hover:bg-red-50 flex-shrink-0"
+                            >
+                              <FolderPlus className="w-4 h-4" />
+                            </Button>
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    {file.status === "processing" && (
+                      <div className="flex items-center gap-3 p-3 bg-yellow-50 rounded-lg">
+                        <RefreshCw className="w-5 h-5 text-yellow-600 animate-spin" />
+                        <div>
+                          <p className="text-sm lg:text-base xl:text-lg font-medium text-yellow-900">Processing your data...</p>
+                          <p className="text-xs lg:text-sm xl:text-base text-yellow-700">AI is analyzing and generating dashboard</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {file.status === "generating-dashboard" && (
+                      <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg">
+                        <RefreshCw className="w-5 h-5 text-blue-600 animate-spin" />
+                        <div>
+                          <p className="text-sm lg:text-base xl:text-lg font-medium text-blue-900">Generating AI dashboard...</p>
+                          <p className="text-xs lg:text-sm xl:text-base text-blue-700">This may take a few minutes</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {file.status === "error" && (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-3 p-3 bg-red-50 rounded-lg">
+                          <div className="w-5 h-5 text-red-600 flex-shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor">
+                              <path
+                                fillRule="evenodd"
+                                d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
+                                clipRule="evenodd"
+                              />
+                            </svg>
+                          </div>
+                          <div>
+                            {file.generatedCode ? (
+                              <>
+                                <p className="text-sm lg:text-base xl:text-lg font-medium text-red-900">Deployment failed</p>
+                                <p className="text-xs lg:text-sm xl:text-base text-red-700">Code saved - you can retry deployment</p>
+                              </>
+                            ) : (
+                              <>
+                                <p className="text-sm lg:text-base xl:text-lg font-medium text-red-900">Processing failed</p>
+                                <p className="text-xs lg:text-sm xl:text-base text-red-700">Please try uploading again or contact support</p>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {file.generatedCode && (
+                          <Button
+                            onClick={() => handleRedeployDashboard(file)}
+                            disabled={redeployingFiles.has(file.id)}
+                            className="w-full bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
+                          >
+                            {redeployingFiles.has(file.id) ? (
+                              <>
+                                <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                                Retrying...
+                              </>
+                            ) : (
+                              "Retry Deploy"
+                            )}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {file.status === "expired" && (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
+                          <div className="w-5 h-5 text-gray-600 flex-shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor">
+                              <path
+                                fillRule="evenodd"
+                                d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
+                                clipRule="evenodd"
+                              />
+                            </svg>
+                          </div>
+                          <div>
+                            <p className="text-sm lg:text-base xl:text-lg font-medium text-gray-900">Dashboard expired</p>
+                            <p className="text-xs lg:text-sm xl:text-base text-gray-700">Redeploy to access your dashboard again</p>
+                          </div>
+                        </div>
                         <Button
                           onClick={() => handleRedeployDashboard(file)}
                           disabled={redeployingFiles.has(file.id)}
-                          className="flex-1 bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
+                          className="w-full bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
                         >
                           {redeployingFiles.has(file.id) ? (
                             <>
@@ -967,136 +1073,10 @@ export function UtilitiesScreen() {
                             "Redeploy Dashboard"
                           )}
                         </Button>
-                      ) : (
-                        <Button
-                          onClick={() => handleViewDashboard(file)}
-                          className="flex-1 bg-[#E0000A] hover:bg-red-700 text-white rounded-lg"
-                        >
-                          View Dashboard
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        className={`flex-1 border-gray-300 text-gray-700 rounded-lg bg-transparent flex items-center gap-2 transition-colors ${
-                          clickedAskYve === file.id ? "bg-[#E0000A] text-white border-[#E0000A]" : ""
-                        }`}
-                        onClick={() => {
-                          setClickedAskYve(file.id)
-                          setTimeout(() => setClickedAskYve(null), 200)
-                          handleAskYve(file)
-                        }}
-                      >
-                        <img
-                          src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ask_yve_dashboard.svg"
-                          alt="Ask Yve"
-                          className="w-4 h-4"
-                        />
-                        Ask Yve
-                      </Button>
-                    </div>
-                  </>
-                )}
-
-                {file.status === "processing" && (
-                    <div className="flex items-center gap-3 p-3 bg-yellow-50 rounded-lg">
-                    <RefreshCw className="w-5 h-5 text-yellow-600 animate-spin" />
-                    <div>
-                      <p className="text-sm lg:text-base xl:text-lg font-medium text-yellow-900">Processing your data...</p>
-                      <p className="text-xs lg:text-sm xl:text-base text-yellow-700">AI is analyzing and generating dashboard</p>
-                    </div>
-                  </div>
-                )}
-
-                {file.status === "generating-dashboard" && (
-                  <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg">
-                    <RefreshCw className="w-5 h-5 text-blue-600 animate-spin" />
-                    <div>
-                      <p className="text-sm lg:text-base xl:text-lg font-medium text-blue-900">Generating AI dashboard...</p>
-                      <p className="text-xs lg:text-sm xl:text-base text-blue-700">This may take a few minutes</p>
-                    </div>
-                  </div>
-                )}
-
-                {file.status === "error" && (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-3 p-3 bg-red-50 rounded-lg">
-                      <div className="w-5 h-5 text-red-600 flex-shrink-0">
-                        <svg viewBox="0 0 20 20" fill="currentColor">
-                          <path
-                            fillRule="evenodd"
-                            d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                            clipRule="evenodd"
-                          />
-                        </svg>
                       </div>
-                      <div>
-                        {file.generatedCode ? (
-                          <>
-                            <p className="text-sm lg:text-base xl:text-lg font-medium text-red-900">Deployment failed</p>
-                            <p className="text-xs lg:text-sm xl:text-base text-red-700">Code saved - you can retry deployment</p>
-                          </>
-                        ) : (
-                          <>
-                            <p className="text-sm lg:text-base xl:text-lg font-medium text-red-900">Processing failed</p>
-                            <p className="text-xs lg:text-sm xl:text-base text-red-700">Please try uploading again or contact support</p>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    {file.generatedCode && (
-                      <Button
-                        onClick={() => handleRedeployDashboard(file)}
-                        disabled={redeployingFiles.has(file.id)}
-                        className="w-full bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
-                      >
-                        {redeployingFiles.has(file.id) ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                            Retrying...
-                          </>
-                        ) : (
-                          "Retry Deploy"
-                        )}
-                      </Button>
                     )}
-                  </div>
-                )}
-
-                {file.status === "expired" && (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-                      <div className="w-5 h-5 text-gray-600 flex-shrink-0">
-                        <svg viewBox="0 0 20 20" fill="currentColor">
-                          <path
-                            fillRule="evenodd"
-                            d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                            clipRule="evenodd"
-                          />
-                        </svg>
-                      </div>
-                      <div>
-                        <p className="text-sm lg:text-base xl:text-lg font-medium text-gray-900">Dashboard expired</p>
-                        <p className="text-xs lg:text-sm xl:text-base text-gray-700">Redeploy to access your dashboard again</p>
-                      </div>
-                    </div>
-                    <Button
-                      onClick={() => handleRedeployDashboard(file)}
-                      disabled={redeployingFiles.has(file.id)}
-                      className="w-full bg-orange-600 hover:bg-orange-700 text-white rounded-lg disabled:opacity-50"
-                    >
-                      {redeployingFiles.has(file.id) ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                          Redeploying...
-                        </>
-                      ) : (
-                        "Redeploy Dashboard"
-                      )}
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                  </CardContent>
+                </Card>
               ))}
             </div>
           )}
@@ -1160,7 +1140,7 @@ export function UtilitiesScreen() {
                     <div className="flex gap-2">
                       {(() => {
                         const isDeploying = deployingVersions.has(version.id)
-                        
+
                         // Check if deployed and not expired
                         let isDeployed = version.is_deployed
                         if (isDeployed && version.dashboard_expires_at) {
@@ -1170,7 +1150,7 @@ export function UtilitiesScreen() {
                             isDeployed = false // Dashboard has expired
                           }
                         }
-                        
+
                         if (isDeploying) {
                           return (
                             <Button
@@ -1189,11 +1169,15 @@ export function UtilitiesScreen() {
                             <Button
                               size="sm"
                               onClick={() => {
-                                let cleanUrl = version.dashboard_url
-                                if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-                                  cleanUrl = `https://${cleanUrl}`
+                                const url = normalizeDashboardUrl(version.dashboard_url)
+                                if (url.startsWith("/")) {
+                                  const file = uploadedFiles.find((f) => f.id === showVersionHistory)
+                                  setDashboardUrl(url)
+                                  setDashboardFileName(file?.name || "Dashboard")
+                                  setShowVersionHistory(null)
+                                } else {
+                                  window.open(url, "_blank")
                                 }
-                                window.open(cleanUrl, "_blank")
                               }}
                               className="bg-green-600 hover:bg-green-700 text-white"
                             >
@@ -1216,8 +1200,13 @@ export function UtilitiesScreen() {
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={!version.generated_code}
                         onClick={() => {
-                          console.log("Show code for version:", version.version_number)
+                          setCopiedVersionCode(false)
+                          setViewingVersionCode({
+                            versionNumber: version.version_number,
+                            code: version.generated_code || "No source code stored for this version.",
+                          })
                         }}
                       >
                         View Code
@@ -1231,14 +1220,81 @@ export function UtilitiesScreen() {
         </div>
       )}
 
+      {viewingVersionCode && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-xl border">
+            <div className="p-4 border-b bg-gray-50 flex items-center justify-between">
+              <h3 className="font-semibold text-gray-900">Version {viewingVersionCode.versionNumber} Source Code</h3>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(viewingVersionCode.code)
+                    setCopiedVersionCode(true)
+                    setTimeout(() => setCopiedVersionCode(false), 2000)
+                  }}
+                >
+                  {copiedVersionCode ? <Check className="w-4 h-4 mr-1 text-green-600" /> : <Copy className="w-4 h-4 mr-1" />}
+                  {copiedVersionCode ? "Copied" : "Copy"}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setViewingVersionCode(null)}>
+                  ✕
+                </Button>
+              </div>
+            </div>
+            <pre className="p-4 overflow-auto text-xs bg-slate-950 text-slate-100 flex-1 font-mono whitespace-pre-wrap break-words">
+              {viewingVersionCode.code}
+            </pre>
+          </div>
+        </div>
+      )}
+
       {dashboardUrl && (
         <DashboardBrowserModal
           url={dashboardUrl}
           fileName={dashboardFileName}
+          fallbackHtml={
+            uploadedFiles.find(
+              (f) => f.dashboardUrl === dashboardUrl || `/api/utilities/dashboard/${f.id}` === dashboardUrl,
+            )?.generatedCode
+          }
           onClose={() => {
             setDashboardUrl(null)
             setDashboardFileName("")
           }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!confirmDeleteFile}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteFile(null)
+        }}
+        title="Delete dataset?"
+        description={
+          confirmDeleteFile
+            ? `This will permanently delete "${confirmDeleteFile.name}" and its generated dashboard.`
+            : ""
+        }
+        onConfirm={() => {
+          if (confirmDeleteFile) handleDeleteUtility(confirmDeleteFile)
+        }}
+        confirmLabel="Delete"
+        destructive
+      />
+
+      {shareDashboardFile && (
+        <ShareToWorkspaceModal
+          open={!!shareDashboardFile}
+          onOpenChange={(open) => {
+            if (!open) setShareDashboardFile(null)
+          }}
+          title={`${shareDashboardFile.name} Dashboard`}
+          issue={`Interactive analytics dashboard generated from ${shareDashboardFile.name}`}
+          reason={`${shareDashboardFile.charts} AI charts (${shareDashboardFile.size})`}
+          category="Analytics"
+          priority="Medium"
+          url={normalizeDashboardUrl(shareDashboardFile.dashboardUrl || `/api/utilities/dashboard/${shareDashboardFile.id}`)}
         />
       )}
     </div>

@@ -76,9 +76,30 @@ describe("POST /api/auth/register", () => {
       email: "ada@example.com",
       password: "supersecret",
       options: {
+        emailRedirectTo: "http://localhost/",
         data: { first_name: "Ada", last_name: "Lovelace", department: "engineering" },
       },
     })
+  })
+
+  it("uses the deployed Vercel origin as emailRedirectTo when registering from production", async () => {
+    const user = { id: "user-3", email: "ada@example.com" }
+    supabaseMock.auth.signUp.mockResolvedValue({ data: { user, session: null }, error: null })
+
+    const req = new NextRequest("https://thryve-datawave.vercel.app/api/auth/register", {
+      method: "POST",
+      headers: { origin: "https://thryve-datawave.vercel.app" },
+      body: JSON.stringify({ ...validBody, redirectTo: "https://thryve-datawave.vercel.app" }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(200)
+    expect(supabaseMock.auth.signUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({
+          emailRedirectTo: "https://thryve-datawave.vercel.app/",
+        }),
+      }),
+    )
   })
 
   it("asks the user to confirm their email when Supabase returns no session", async () => {

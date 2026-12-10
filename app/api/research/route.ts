@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { generateWithFallback } from "@/lib/gemini"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 
 export const maxDuration = 60
 
@@ -64,7 +65,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}))
 
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY
+    const GEMINI_API_KEY =
+      process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY_2
     const TAVILY_API_KEY = process.env.TAVILY_API_KEY
 
     if (!GEMINI_API_KEY) {
@@ -73,9 +75,24 @@ export async function POST(request: NextRequest) {
 
     // 1. BOOTSTRAP SEEDS ONLY (Progressive trend generation)
     if ("bootstrap" in body && body.bootstrap && body.mode === "seeds") {
-      const existingTrends = body.existingTrends || []
+      let searchTopic = body.searchTopic
+      if (typeof searchTopic === "string" && searchTopic.length > 0) {
+        const guarded = guardTextInput({
+          value: searchTopic,
+          fieldName: "searchTopic",
+          maxLength: 5000,
+          allowEmpty: true,
+          rejectOverLimit: true,
+        })
+        if (!guarded.ok) return NextResponse.json({ error: guarded.error }, { status: 400 })
+        searchTopic = guarded.value
+      }
+      const existingTrends = Array.isArray(body.existingTrends)
+        ? body.existingTrends
+            .map((trend: unknown) => sanitizeString(trend, { maxLength: 5000 }))
+            .filter((trend: string) => trend.length > 0)
+        : []
       const requestedCount = body.count || 3
-      const searchTopic = body.searchTopic
       const isAutomatic = !searchTopic
 
       const queries = searchTopic
@@ -143,10 +160,28 @@ Return ONLY a clean JSON object with this exact schema:
     }
 
     // 2. DETAILED SINGLE-TREND ANALYSIS
-    const { title, category } = body as { title?: string; category?: string }
+    let { title, category } = body as { title?: string; category?: string }
     if (!title || !category) {
       return NextResponse.json({ error: "Missing 'title' or 'category'." }, { status: 400 })
     }
+
+    const guardedTitle = guardTextInput({
+      value: title,
+      fieldName: "title",
+      maxLength: 5000,
+      rejectOverLimit: true,
+    })
+    if (!guardedTitle.ok) return NextResponse.json({ error: guardedTitle.error }, { status: 400 })
+    title = guardedTitle.value
+
+    const guardedCategory = guardTextInput({
+      value: category,
+      fieldName: "category",
+      maxLength: 5000,
+      rejectOverLimit: true,
+    })
+    if (!guardedCategory.ok) return NextResponse.json({ error: guardedCategory.error }, { status: 400 })
+    category = guardedCategory.value
 
     console.log(`[/api/research detail] Deep research for: "${title}" (${category})`)
     const queries = [

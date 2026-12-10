@@ -8,7 +8,6 @@ import {
   Send,
   Loader2,
   ExternalLink,
-  RefreshCw,
   Menu,
   Edit2,
   Copy,
@@ -18,11 +17,20 @@ import {
   Search,
   User,
   Code,
+  Eye,
+  RotateCcw,
+  History,
+  ChevronDown,
+  ChevronUp,
+  MessageSquare,
+  Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
 import { Textarea } from "@/components/ui/textarea"
+import { WebBrowserModal } from "@/components/web-browser-modal"
+import { formatAttachedFilesContext } from "@/lib/file-attachments"
 import ReactMarkdown from "react-markdown"
 
 interface V0ChatMessage {
@@ -32,10 +40,28 @@ interface V0ChatMessage {
   createdAt: string
   type?: string
   demoUrl?: string
+  revisionId?: string
+  version?: number
+  codeUpdated?: boolean
   isStreaming?: boolean
   attachments?: FileAttachment[]
-  extractedCode?: string
   has_code?: boolean
+}
+
+interface RevisionSummary {
+  id: string
+  version: number
+  summary: string
+  prompt?: string
+  createdAt: string
+}
+
+interface ThreadSummary {
+  id: string
+  title: string
+  lastMessage: string
+  updatedAt: string
+  messageCount: number
 }
 
 interface FileAttachment {
@@ -72,8 +98,8 @@ const removeCodeBlocks = (content: string) => {
   return content
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`{3,}[\s\S]*?`{3,}/g, "")
-    .replace(/^\s*```.*$/gm, "") // Remove standalone code fence lines
-    .replace(/\n\s*\n\s*\n/g, "\n\n") // Clean up excessive newlines
+    .replace(/^\s*```.*$/gm, "")
+    .replace(/\n\s*\n\s*\n/g, "\n\n")
     .trim()
 }
 
@@ -82,8 +108,6 @@ const extractCodeBlocks = (content: string) => {
     /```(\w+)?\s*\n([\s\S]*?)\n\s*```/g,
     /```(\w+)?\s*([\s\S]*?)\s*```/g,
     /`{3,}(\w+)?\s*\n([\s\S]*?)\n\s*`{3,}/g,
-    // Handle v0-specific patterns
-    /```(\w+)\s+file="[^"]*"\s*\n([\s\S]*?)\n\s*```/g,
   ]
 
   const codeBlocks: { language: string; code: string }[] = []
@@ -112,33 +136,38 @@ const extractCodeBlocks = (content: string) => {
 
 export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatModalProps) {
   const [messages, setMessages] = useState<V0ChatMessage[]>([])
+  const [threads, setThreads] = useState<ThreadSummary[]>([])
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
+  const [revisions, setRevisions] = useState<RevisionSummary[]>([])
+  const [currentRevisionId, setCurrentRevisionId] = useState<string | null>(null)
+  const [sidebarTab, setSidebarTab] = useState<"history" | "versions">("history")
+  const [hasCodeContext, setHasCodeContext] = useState(false)
   const [chat, setChat] = useState<V0Chat | null>(null)
   const [input, setInput] = useState("")
   const [isLoading, setIsLoading] = useState(true)
   const [isSending, setIsSending] = useState(false)
+  const [revertingId, setRevertingId] = useState<string | null>(null)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [editingContent, setEditingContent] = useState("")
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
+  const [expandedCodeMessageIds, setExpandedCodeMessageIds] = useState<Record<string, boolean>>({})
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [showFileUpload, setShowFileUpload] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [isInitialState, setIsInitialState] = useState(true)
-  const [canModifyProject, setCanModifyProject] = useState(false)
-  const [projectFiles, setProjectFiles] = useState<{ [key: string]: string }>({})
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
 
-  const scrollAreaRef = useRef<HTMLDivElement>(null)
   const chatContainerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const streamingBotMessageRef = useRef<V0ChatMessage | null>(null)
 
-  const chatId = prototype.v0_project_id
+  const chatId = prototype.v0_project_id || prototype.id
+  const currentRevision = revisions.find((r) => r.id === currentRevisionId) || revisions[0] || null
+  const activeDemoUrl = chat?.demoUrl || prototype.v0_url || `/api/prototypes/preview/${prototype.id}`
 
   useEffect(() => {
     if (isOpen) {
       loadChatHistory()
-      collectProjectFiles()
-      // Prevent body scroll like Chat Yve
       document.body.style.overflow = "hidden"
       document.documentElement.style.overflow = "hidden"
     }
@@ -146,7 +175,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
       document.body.style.overflow = ""
       document.documentElement.style.overflow = ""
     }
-  }, [isOpen])
+  }, [isOpen, prototype.id])
 
   useEffect(() => {
     if (chatContainerRef.current) {
@@ -160,23 +189,13 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
   const loadChatHistory = async () => {
     try {
       setIsLoading(true)
-      console.log("[V0-CHAT] Loading chat history for:", chatId)
-
-      if (!chatId) {
-        console.warn("[V0-CHAT] No chat ID available for this prototype")
-        setMessages([])
-        setChat({ id: "", title: prototype.title })
-        setIsLoading(false)
-        setIsInitialState(true)
-        return
-      }
-
       const response = await fetch("/api/v0-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "getHistory",
           chatId,
+          prototypeId: prototype.id,
         }),
       })
 
@@ -190,19 +209,24 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
         }))
         setMessages(transformedMessages)
-        setChat(data.chat)
+        setThreads(data.threads || [])
+        setActiveThreadId(data.activeThreadId || null)
+        setRevisions(data.revisions || [])
+        setCurrentRevisionId(data.currentRevisionId || null)
+        setHasCodeContext(Boolean(data.hasCodeContext))
+        setChat(data.chat || { id: chatId, title: prototype.title })
         setIsInitialState(transformedMessages.length === 0)
-        console.log("[V0-CHAT] Loaded", transformedMessages.length, "messages")
       } else {
-        console.error("[V0-CHAT] Failed to load chat history:", data.error)
         setMessages([])
-        setChat({ id: "", title: prototype.title })
+        setThreads([])
+        setRevisions([])
+        setChat({ id: chatId, title: prototype.title })
         setIsInitialState(true)
       }
     } catch (error) {
-      console.error("[V0-CHAT] Error loading chat history:", error)
+      console.error("[Ask-Yve] Error loading chat history:", error)
       setMessages([])
-      setChat({ id: "", title: prototype.title })
+      setChat({ id: chatId, title: prototype.title })
       setIsInitialState(true)
     } finally {
       setIsLoading(false)
@@ -227,7 +251,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
     if (isUserMessage) {
       const messageIndex = messages.findIndex((msg) => msg.id === editingMessageId)
       setMessages((prev) => prev.slice(0, messageIndex + 1))
-      await sendMessage(editingContent, true, editingMessageId)
+      await sendMessage(editingContent, true)
     }
   }
 
@@ -259,14 +283,10 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
     }
   }
 
-  const sendMessage = async (messageContent?: string, isEdit = false, editMessageId?: string) => {
+  const sendMessage = async (messageContent?: string, isEdit = false) => {
     const content = messageContent || input
-    if ((!content.trim() && selectedFiles.length === 0) || isSending) return
-
-    if (!chatId) {
-      console.error("❌ [V0-CHAT] Cannot send message: No chat ID available")
-      return
-    }
+    const filesToSend = messageContent ? [] : selectedFiles
+    if ((!content.trim() && filesToSend.length === 0) || isSending) return
 
     setIsSending(true)
     if (!messageContent) {
@@ -277,10 +297,10 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
 
     const userMessage: V0ChatMessage = {
       id: `temp-${Date.now()}`,
-      content: content,
+      content: content || (filesToSend.length > 0 ? `Attached ${filesToSend.map((f) => f.name).join(", ")}` : ""),
       role: "user",
       createdAt: new Date().toISOString(),
-      attachments: selectedFiles.map((file, index) => ({
+      attachments: filesToSend.map((file, index) => ({
         id: `${Date.now()}-${index}`,
         name: file.name,
         size: file.size,
@@ -295,27 +315,26 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
 
     const loadingMessage: V0ChatMessage = {
       id: (Date.now() + 1).toString(),
-      content: "Yve is thinking...",
+      content: "Yve is analyzing & updating prototype...",
       role: "assistant",
       createdAt: new Date().toISOString(),
       isStreaming: true,
     }
     setMessages((prev) => [...prev, loadingMessage])
-    streamingBotMessageRef.current = loadingMessage
 
     try {
-      console.log("[V0-CHAT] Sending message:", content.substring(0, 50) + "...")
-
-      const action = canModifyProject && Object.keys(projectFiles).length > 0 ? "updateProject" : "sendMessage"
+      const attachmentContext = await formatAttachedFilesContext(filesToSend)
+      const apiMessage = `${content}${attachmentContext}`.trim()
 
       const response = await fetch("/api/v0-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action,
+          action: "sendMessage",
           chatId,
-          message: content,
-          ...(action === "updateProject" && { projectFiles }),
+          prototypeId: prototype.id,
+          threadId: activeThreadId || undefined,
+          message: apiMessage,
         }),
       })
 
@@ -325,12 +344,12 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         setMessages((prev) => prev.filter((msg) => msg.id !== loadingMessage.id))
 
         const realUserMessage = { ...userMessage, id: `user-${Date.now()}` }
-        const newMessages = isEdit ? [] : [realUserMessage]
+        const newMessages: V0ChatMessage[] = isEdit ? [] : [realUserMessage]
 
         if (data.message) {
-          const botMessage = {
+          const botMessage: V0ChatMessage = {
             ...data.message,
-            role: "assistant" as const,
+            role: "assistant",
             has_code: extractCodeBlocks(data.message.content).length > 0,
           }
           newMessages.push(botMessage)
@@ -344,63 +363,197 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           return [...withoutTemp, ...newMessages]
         })
 
+        if (Array.isArray(data.threads)) {
+          setThreads(data.threads)
+        }
+        if (data.activeThreadId) {
+          setActiveThreadId(data.activeThreadId)
+        }
+        if (Array.isArray(data.revisions)) {
+          setRevisions(data.revisions)
+        }
+        if (data.currentRevisionId) {
+          setCurrentRevisionId(data.currentRevisionId)
+        }
         if (data.chat) {
           setChat(data.chat)
         }
-
-        if (data.files && data.files.length > 0) {
-          console.log(`[V0-CHAT] Received ${data.files.length} updated files from Yve`)
-          // You could implement file download/update logic here
-        }
-
-        if (data.newDemoUrl && data.newDemoUrl !== prototype.v0_url) {
-          console.log("[V0-CHAT] New demo URL received, updating prototype in database...")
-          console.log(`   Old URL: ${prototype.v0_url}`)
-          console.log(`   New URL: ${data.newDemoUrl}`)
-
-          try {
-            const updateResponse = await fetch("/api/prototypes/update-url", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                prototypeId: prototype.id,
-                newUrl: data.newDemoUrl,
-              }),
-            })
-
-            if (updateResponse.ok) {
-              console.log("[V0-CHAT] Prototype URL updated successfully in database")
-              // Update the local prototype object
-              prototype.v0_url = data.newDemoUrl
-            } else {
-              console.error("[V0-CHAT] Failed to update prototype URL in database")
-            }
-          } catch (error) {
-            console.error("❌ [V0-CHAT] Error updating prototype URL:", error)
-          }
-        }
-
-        if (data.newDemoUrl && onNewDemo) {
-          onNewDemo(data.newDemoUrl)
+        if (data.newDemoUrl) {
+          prototype.v0_url = data.newDemoUrl
+          onNewDemo?.(data.newDemoUrl)
         }
 
         if (isInitialState) {
           setIsInitialState(false)
         }
-
-        console.log("[V0-CHAT] Message sent successfully")
       } else {
-        console.error("[V0-CHAT] Failed to send message:", data.error)
-        setMessages((prev) => prev.filter((m) => m.id !== userMessage.id && m.id !== loadingMessage.id))
+        setMessages((prev) =>
+          prev
+            .filter((m) => m.id !== loadingMessage.id)
+            .concat({
+              id: `err-${Date.now()}`,
+              content: data.error || "Sorry, I couldn't process that modification request. Please try again.",
+              role: "assistant",
+              createdAt: new Date().toISOString(),
+            }),
+        )
       }
     } catch (error) {
-      console.error("[V0-CHAT] Error sending message:", error)
-      setMessages((prev) => prev.filter((m) => m.id !== userMessage.id && m.id !== loadingMessage.id))
+      console.error("[Ask-Yve] Error sending message:", error)
+      setMessages((prev) =>
+        prev
+          .filter((m) => m.id !== loadingMessage.id)
+          .concat({
+            id: `err-${Date.now()}`,
+            content: "Network error while contacting Yve. Please try again.",
+            role: "assistant",
+            createdAt: new Date().toISOString(),
+          }),
+      )
     } finally {
       setIsSending(false)
-      streamingBotMessageRef.current = null
     }
   }
+
+  const handleRevertVersion = async (revision: RevisionSummary) => {
+    if (revertingId || revision.id === currentRevisionId) return
+    try {
+      setRevertingId(revision.id)
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "revertVersion",
+          chatId,
+          prototypeId: prototype.id,
+          threadId: activeThreadId || undefined,
+          revisionId: revision.id,
+        }),
+      })
+
+      const data = await response.json()
+      if (data.success) {
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        if (data.activeThreadId) setActiveThreadId(data.activeThreadId)
+        if (Array.isArray(data.revisions)) setRevisions(data.revisions)
+        if (data.currentRevisionId) setCurrentRevisionId(data.currentRevisionId)
+        if (data.chat) setChat(data.chat)
+        if (data.message) {
+          setMessages((prev) => [...prev, { ...data.message, role: "assistant" }])
+        }
+        if (data.newDemoUrl) {
+          prototype.v0_url = data.newDemoUrl
+          onNewDemo?.(data.newDemoUrl)
+        }
+        setIsSidebarOpen(false)
+      }
+    } catch (error) {
+      console.error("[Ask-Yve] Error reverting version:", error)
+    } finally {
+      setRevertingId(null)
+    }
+  }
+
+  const handleClearChat = async () => {
+    try {
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "clearChat",
+          chatId,
+          prototypeId: prototype.id,
+        }),
+      })
+      const data = await response.json()
+      if (data.success && Array.isArray(data.messages)) {
+        setMessages(data.messages)
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setActiveThreadId(data.activeThreadId || null)
+      } else {
+        setMessages([])
+        setIsInitialState(true)
+      }
+    } catch {
+      setMessages([])
+      setIsInitialState(true)
+    } finally {
+      setIsSidebarOpen(false)
+    }
+  }
+
+  const handleLoadThread = async (threadId: string) => {
+    try {
+      setIsLoading(true)
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "loadThread",
+          chatId,
+          prototypeId: prototype.id,
+          threadId,
+        }),
+      })
+      const data = await response.json()
+      if (data.success) {
+        setMessages(
+          (data.messages || []).map((msg: any) => ({
+            ...msg,
+            role: msg.role === "user" ? "user" : "assistant",
+            has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
+          })),
+        )
+        setActiveThreadId(data.activeThreadId || threadId)
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setIsInitialState(false)
+      }
+    } catch (error) {
+      console.error("[Ask-Yve] Error loading thread:", error)
+    } finally {
+      setIsLoading(false)
+      setIsSidebarOpen(false)
+    }
+  }
+
+  const handleDeleteThread = async (threadId: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    try {
+      const response = await fetch("/api/v0-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "deleteThread",
+          chatId,
+          prototypeId: prototype.id,
+          threadId,
+        }),
+      })
+      const data = await response.json()
+      if (data.success) {
+        if (Array.isArray(data.threads)) setThreads(data.threads)
+        setActiveThreadId(data.activeThreadId || null)
+        if (Array.isArray(data.messages)) {
+          setMessages(
+            data.messages.map((msg: any) => ({
+              ...msg,
+              role: msg.role === "user" ? "user" : "assistant",
+              has_code: msg.role === "assistant" ? extractCodeBlocks(msg.content).length > 0 : false,
+            })),
+          )
+        }
+      }
+    } catch (error) {
+      console.error("[Ask-Yve] Error deleting thread:", error)
+    }
+  }
+
+  const filteredThreads = threads.filter(
+    (t) =>
+      !searchQuery.trim() ||
+      t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      t.lastMessage.toLowerCase().includes(searchQuery.toLowerCase()),
+  )
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -410,113 +563,23 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
   }
 
   const formatTimestamp = (timestamp: string) => {
-    return new Date(timestamp).toLocaleTimeString([], {
+    return new Date(timestamp).toLocaleString([], {
+      month: "short",
+      day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
     })
   }
 
-  const getInitialMessage = () => {
-    return `What would you like to ask Yve about "${prototype.title}"?`
-  }
+  const filteredRevisions = revisions.filter(
+    (rev) =>
+      !searchQuery.trim() ||
+      rev.summary.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      `v${rev.version}`.includes(searchQuery.toLowerCase()),
+  )
 
-  const handleQuickAction = (action: string) => {
-    setInput(action)
-  }
-
-  const collectProjectFiles = async () => {
-    try {
-      console.log("[V0-CHAT] Collecting current project files...")
-
-      const files: { [key: string]: string } = {}
-
-      setProjectFiles(files)
-      setCanModifyProject(Object.keys(files).length > 0)
-
-      console.log(`[V0-CHAT] Collected ${Object.keys(files).length} project files`)
-    } catch (error) {
-      console.error("[V0-CHAT] Error collecting project files:", error)
-    }
-  }
-
-  const createNewV0Project = async () => {
-    try {
-      setIsLoading(true)
-      console.log("🆕 [V0-CHAT] Creating new Yve project...")
-
-      const response = await fetch("/api/v0-chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "createProject",
-          message: `Create a new version of "${prototype.title}" with improvements`,
-          projectName: prototype.title,
-        }),
-      })
-
-      const data = await response.json()
-
-      if (data.success) {
-        setChat({
-          id: data.chatId,
-          title: prototype.title,
-          webUrl: data.webUrl,
-          demoUrl: data.demoUrl,
-        })
-
-        if (data.message) {
-          setMessages([
-            {
-              ...data.message,
-              role: "assistant" as const,
-              has_code: extractCodeBlocks(data.message.content).length > 0,
-            },
-          ])
-        }
-
-        if (data.chatId || data.demoUrl) {
-          console.log("[V0-CHAT] New project created, updating prototype in database...")
-          console.log(`   New Project ID: ${data.chatId}`)
-          console.log(`   New Demo URL: ${data.demoUrl}`)
-
-          try {
-            const updateResponse = await fetch("/api/prototypes/update-project", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                prototypeId: prototype.id,
-                v0ProjectId: data.chatId,
-                v0Url: data.demoUrl,
-              }),
-            })
-
-            if (updateResponse.ok) {
-              console.log("[V0-CHAT] Prototype updated with new project details")
-              // Update the local prototype object
-              prototype.v0_project_id = data.chatId
-              prototype.v0_url = data.demoUrl
-            } else {
-              console.error("[V0-CHAT] Failed to update prototype with new project details")
-            }
-          } catch (error) {
-            console.error("[V0-CHAT] Error updating prototype with new project details:", error)
-          }
-        }
-
-        if (data.demoUrl && onNewDemo) {
-          onNewDemo(data.demoUrl)
-        }
-
-        setIsInitialState(false)
-        console.log("[V0-CHAT] Created new Yve project successfully")
-      } else {
-        console.error("[V0-CHAT] Failed to create new project:", data.error)
-      }
-    } catch (error) {
-      console.error("[V0-CHAT] Error creating new project:", error)
-    } finally {
-      setIsLoading(false)
-    }
+  const toggleCodeExpanded = (messageId: string) => {
+    setExpandedCodeMessageIds((prev) => ({ ...prev, [messageId]: !prev[messageId] }))
   }
 
   if (!isOpen) return null
@@ -527,91 +590,220 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         <div className="fixed inset-0 bg-black/10 backdrop-blur-sm z-40" onClick={() => setIsSidebarOpen(false)} />
       )}
 
+      {/* Left Sidebar: Chat History & Version History / Revert */}
       <div
-        className={`fixed left-0 top-0 h-full w-64 bg-white z-50 transform transition-transform duration-300 shadow-2xl border-r border-gray-200 ${
+        className={`fixed left-0 top-0 h-full w-72 bg-white z-50 transform transition-transform duration-300 shadow-2xl border-r border-gray-200 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="p-4 h-full flex flex-col">
-          <div className="relative mb-4">
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
+              {sidebarTab === "history" ? (
+                <>
+                  <MessageSquare className="w-4 h-4 text-[#BE0E0E]" />
+                  Chat History
+                </>
+              ) : (
+                <>
+                  <History className="w-4 h-4 text-[#BE0E0E]" />
+                  Prototype Versions
+                </>
+              )}
+            </span>
+            <button onClick={() => setIsSidebarOpen(false)} className="p-1 hover:bg-gray-100 rounded">
+              <X className="w-4 h-4 text-gray-500" />
+            </button>
+          </div>
+
+          <div className="relative mb-3">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search..."
+              placeholder={sidebarTab === "history" ? "Search chat history..." : "Search versions..."}
               className="pl-10 bg-gray-50 border border-gray-200 text-gray-900 placeholder:text-gray-500 focus:border-gray-400 rounded-lg w-full py-2"
             />
           </div>
 
-          <div className="mb-6 flex justify-center">
-            <img
-              src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ai_yve.svg"
-              alt="Yve AI"
-              className="w-16 h-16"
-            />
-          </div>
-
           <Button
-            onClick={() => {
-              setMessages([])
-              setIsInitialState(true)
-              setIsSidebarOpen(false)
-            }}
-            className="w-full mb-4 bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200"
+            onClick={handleClearChat}
+            className="w-full mb-3 bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200"
             variant="outline"
           >
             <Plus className="w-4 h-4 mr-2" />
-            New Chat
+            New Chat (Keep Versions)
           </Button>
 
-          <div className="text-gray-700 text-sm mb-2 font-medium">Chat History</div>
-          <div className="flex-1 min-h-0">
-            <div className="h-[calc(100vh-320px)] pb-8 overflow-y-auto">
-              <div className="space-y-3 pr-2">
-                <div className="text-gray-500 text-sm text-center py-4">No chat history yet</div>
-              </div>
-            </div>
+          {/* Sidebar Tab Toggle */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg mb-3">
+            <button
+              onClick={() => setSidebarTab("history")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors ${
+                sidebarTab === "history" ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              Chats ({threads.length})
+            </button>
+            <button
+              onClick={() => setSidebarTab("versions")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors ${
+                sidebarTab === "versions" ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              Versions ({revisions.length})
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+            {sidebarTab === "history" ? (
+              filteredThreads.length === 0 ? (
+                <div className="text-gray-500 text-sm text-center py-6">
+                  {searchQuery ? "No matching chats" : "No chat history yet"}
+                </div>
+              ) : (
+                filteredThreads.map((thread) => {
+                  const isActive = thread.id === activeThreadId
+                  return (
+                    <div
+                      key={thread.id}
+                      onClick={() => handleLoadThread(thread.id)}
+                      className={`p-3 rounded-lg border text-left cursor-pointer transition-colors group ${
+                        isActive ? "border-red-300 bg-red-50/70" : "border-gray-200 bg-white hover:bg-gray-50"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <span className="text-xs font-semibold text-gray-900 line-clamp-1">{thread.title}</span>
+                        <button
+                          onClick={(e) => handleDeleteThread(thread.id, e)}
+                          className="p-0.5 text-gray-400 hover:text-red-600 opacity-70 group-hover:opacity-100"
+                          title="Delete chat thread"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {thread.lastMessage && (
+                        <p className="text-xs text-gray-600 line-clamp-2">{thread.lastMessage}</p>
+                      )}
+                      <p className="text-[11px] text-gray-400 mt-1">
+                        {formatTimestamp(thread.updatedAt)} • {thread.messageCount} msgs
+                      </p>
+                    </div>
+                  )
+                })
+              )
+            ) : filteredRevisions.length === 0 ? (
+              <div className="text-gray-500 text-sm text-center py-6">No saved revisions yet</div>
+            ) : (
+                filteredRevisions.map((rev) => {
+                  const isCurrent = rev.id === currentRevisionId
+                  const isReverting = revertingId === rev.id
+                  return (
+                    <div
+                      key={rev.id}
+                      className={`p-3 rounded-lg border text-left transition-colors ${
+                        isCurrent ? "border-red-300 bg-red-50/70" : "border-gray-200 bg-white hover:bg-gray-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-bold text-gray-900">v{rev.version}</span>
+                        {isCurrent ? (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-green-100 text-green-700">
+                            Current
+                          </span>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!!revertingId}
+                            onClick={() => handleRevertVersion(rev)}
+                            className="h-6 px-2 text-xs border-gray-300 text-gray-700 hover:bg-gray-100"
+                          >
+                            {isReverting ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <>
+                                <RotateCcw className="w-3 h-3 mr-1" />
+                                Revert
+                              </>
+                            )}
+                          </Button>
+                        )}
+                      </div>
+                      <p className="text-xs text-gray-700 line-clamp-2">{rev.summary}</p>
+                      <p className="text-[11px] text-gray-400 mt-1">{formatTimestamp(rev.createdAt)}</p>
+                    </div>
+                  )
+                })
+              )}
           </div>
         </div>
       </div>
 
       <div className="flex flex-col h-dvh w-full overflow-hidden" data-chat-container>
-        <div className="p-1 bg-white border-b border-gray-200 flex-shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
+        <div className="p-2 bg-white border-b border-gray-200 flex-shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 onClick={() => setIsSidebarOpen(true)}
-                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+                className="p-2 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
+                title="Version history"
               >
                 <Menu className="w-5 h-5 text-gray-600" />
               </button>
-              <img
-                src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ai_yve.svg"
-                alt="Yve AI"
-                className="w-16 h-16"
-              />
-              {canModifyProject && (
-                <div className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full">Project Mode</div>
-              )}
+              <div className="flex items-center gap-2 select-none flex-shrink-0">
+                <img
+                  src="/assets/yve_splash_smile_1.svg"
+                  alt="Yve mascot"
+                  className="w-7 h-7 object-contain flex-shrink-0"
+                />
+                <img
+                  src="/assets/yve_wordmark.svg"
+                  alt="yve"
+                  className="h-6 w-auto object-contain flex-shrink-0 hidden sm:block"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-xs font-medium bg-gray-100 text-gray-800 px-2.5 py-1 rounded-full truncate max-w-[180px] sm:max-w-[260px]">
+                  {prototype.title}
+                </span>
+                {currentRevision && (
+                  <span className="text-xs font-medium bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 rounded-full flex-shrink-0">
+                    v{currentRevision.version}
+                  </span>
+                )}
+                {hasCodeContext && (
+                  <span className="hidden md:inline-flex items-center text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full flex-shrink-0">
+                    Code Context Loaded
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              {!chatId && (
-                <Button variant="outline" size="sm" onClick={createNewV0Project}>
-                  <Code className="h-4 w-4 mr-1" />
-                  Create Yve Project
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {revisions.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSidebarTab("versions")
+                    setIsSidebarOpen(true)
+                  }}
+                  className="hidden sm:inline-flex text-xs h-8"
+                >
+                  <History className="h-3.5 w-3.5 mr-1" />
+                  Versions ({revisions.length})
                 </Button>
               )}
-              {chat?.webUrl && (
-                <Button variant="outline" size="sm" onClick={() => window.open(chat.webUrl, "_blank")}>
-                  <ExternalLink className="h-4 w-4" />
-                </Button>
-              )}
-              {chat?.demoUrl && (
-                <Button variant="outline" size="sm" onClick={() => window.open(chat.demoUrl, "_blank")}>
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              )}
-              <Button variant="ghost" size="sm" onClick={onClose}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPreviewUrl(`${activeDemoUrl.split("?")[0]}?v=${Date.now()}`)}
+                className="text-xs h-8"
+              >
+                <Eye className="h-3.5 w-3.5 mr-1" />
+                Preview
+              </Button>
+              <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0">
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -621,13 +813,11 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
         <div className="flex-1 flex flex-col min-h-0">
           {isInitialState && messages.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center px-6 leading-5">
-              <img
-                src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/big_ai_yve.svg"
-                alt="Yve AI"
-                className="w-32 h-32 rounded-full mb-6"
-              />
+              <img src="/assets/thryve-wink.svg" alt="AI Yve" className="w-32 h-32 mb-6" />
               <div className="text-center">
-                <p className="text-gray-600 text-lg mb-2">{getInitialMessage()}</p>
+                <p className="text-gray-600 text-lg mb-2">
+                  What would you like to inspect or modify on &quot;{prototype.title}&quot;?
+                </p>
               </div>
             </div>
           ) : (
@@ -637,306 +827,296 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
                   {isLoading ? (
                     <div className="flex items-center justify-center h-32">
                       <Loader2 className="h-6 w-6 animate-spin" />
-                      <span className="ml-2 text-muted-foreground">Loading chat history...</span>
+                      <span className="ml-2 text-muted-foreground">Loading prototype context & history...</span>
                     </div>
                   ) : (
-                    messages.map((message) => (
-                      <div
-                        key={message.id}
-                        className={`flex gap-3 ${message.role === "user" ? "justify-end" : "justify-start"}`}
-                      >
-                        {message.role === "assistant" && (
-                          <div className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0">
-                            <img
-                              src="https://uxhbywzqivssrjfanjjp.supabase.co/storage/v1/object/public/thryve/ai_yve.svg"
-                              alt="Yve AI"
-                              className="w-16 h-16"
-                            />
-                          </div>
-                        )}
+                    messages.map((message) => {
+                      const codeBlocks = message.role === "assistant" ? extractCodeBlocks(message.content) : []
+                      const hasCode = codeBlocks.length > 0
+                      const isExpanded = Boolean(expandedCodeMessageIds[message.id])
+                      const messageRev = message.revisionId
+                        ? revisions.find((r) => r.id === message.revisionId)
+                        : null
 
-                        <div className="max-w-[80%] group">
-                          <Card
-                            className={`${message.role === "user" ? "bg-[#BE0E0E] text-white" : "bg-white border-gray-200"}`}
-                          >
-                            <CardContent className="p-3">
-                              {message.attachments && message.attachments.length > 0 && (
-                                <div className="mb-3 space-y-2">
-                                  {message.attachments.map((attachment) => (
-                                    <div
-                                      key={attachment.id}
-                                      className="flex items-center gap-2 p-2 bg-gray-100 rounded-lg"
-                                    >
-                                      <Paperclip className="w-4 h-4 text-gray-500" />
-                                      <span className="text-sm text-gray-700 truncate">{attachment.name}</span>
-                                      <span className="text-xs text-gray-500">
-                                        ({(attachment.size / 1024).toFixed(1)} KB)
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
+                      return (
+                        <div
+                          key={message.id}
+                          className={`flex gap-3 ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                        >
+                          {message.role === "assistant" && (
+                            <div className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0">
+                              <img src="/assets/thryve-wink.svg" alt="Yve" className="w-8 h-8" />
+                            </div>
+                          )}
 
-                              {editingMessageId === message.id ? (
-                                <div className="space-y-3">
-                                  <Textarea
-                                    value={editingContent}
-                                    onChange={(e) => setEditingContent(e.target.value)}
-                                    className="min-h-[100px] resize-none"
-                                    placeholder="Edit your message..."
-                                  />
-                                  <div className="flex gap-2">
-                                    <Button size="sm" onClick={handleSaveEdit} disabled={!editingContent.trim()}>
-                                      Save
-                                    </Button>
-                                    <Button size="sm" variant="outline" onClick={handleCancelEdit}>
-                                      Cancel
-                                    </Button>
+                          <div className="max-w-[85%] lg:max-w-[75%] group">
+                            <Card
+                              className={`${message.role === "user" ? "bg-[#BE0E0E] text-white" : "bg-white border-gray-200"}`}
+                            >
+                              <CardContent className="p-3">
+                                {message.attachments && message.attachments.length > 0 && (
+                                  <div className="mb-3 space-y-2">
+                                    {message.attachments.map((attachment) => (
+                                      <div
+                                        key={attachment.id}
+                                        className="flex items-center gap-2 p-2 bg-gray-100 rounded-lg"
+                                      >
+                                        <Paperclip className="w-4 h-4 text-gray-500" />
+                                        <span className="text-sm text-gray-700 truncate">{attachment.name}</span>
+                                        <span className="text-xs text-gray-500">
+                                          ({(attachment.size / 1024).toFixed(1)} KB)
+                                        </span>
+                                      </div>
+                                    ))}
                                   </div>
-                                </div>
-                              ) : (
-                                <>
-                                  {message.role === "assistant" ? (
-                                    <div className="space-y-3">
-                                      {message.isStreaming ? (
-                                        <div className="flex items-center space-x-2">
-                                          <div className="flex space-x-1">
-                                            <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"></div>
-                                            <div
-                                              className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
-                                              style={{ animationDelay: "0.1s" }}
-                                            ></div>
-                                            <div
-                                              className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
-                                              style={{ animationDelay: "0.2s" }}
-                                            ></div>
+                                )}
+
+                                {editingMessageId === message.id ? (
+                                  <div className="space-y-3">
+                                    <Textarea
+                                      value={editingContent}
+                                      onChange={(e) => setEditingContent(e.target.value)}
+                                      className="min-h-[100px] resize-none text-gray-900 bg-white"
+                                      placeholder="Edit your message..."
+                                    />
+                                    <div className="flex gap-2">
+                                      <Button size="sm" onClick={handleSaveEdit} disabled={!editingContent.trim()}>
+                                        Save
+                                      </Button>
+                                      <Button size="sm" variant="outline" onClick={handleCancelEdit} className="text-gray-800">
+                                        Cancel
+                                      </Button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    {message.role === "assistant" ? (
+                                      <div className="space-y-3">
+                                        {message.isStreaming ? (
+                                          <div className="flex items-center space-x-2">
+                                            <div className="flex space-x-1">
+                                              <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"></div>
+                                              <div
+                                                className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
+                                                style={{ animationDelay: "0.1s" }}
+                                              ></div>
+                                              <div
+                                                className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
+                                                style={{ animationDelay: "0.2s" }}
+                                              ></div>
+                                            </div>
+                                            <span className="text-sm text-gray-600">{message.content}</span>
                                           </div>
-                                          <span className="text-sm">Yve is thinking...</span>
-                                        </div>
-                                      ) : (
-                                        <div className="prose prose-sm max-w-none">
-                                          <ReactMarkdown
-                                            components={{
-                                              h1: ({ children }) => (
-                                                <h1 className="text-lg font-semibold text-gray-900 mb-3 mt-4 first:mt-0 border-b border-gray-200 pb-2">
-                                                  {children}
-                                                </h1>
-                                              ),
-                                              h2: ({ children }) => (
-                                                <h2 className="text-base font-semibold text-gray-900 mb-3 mt-4 first:mt-0">
-                                                  {children}
-                                                </h2>
-                                              ),
-                                              h3: ({ children }) => (
-                                                <h3 className="text-sm font-semibold text-gray-900 mb-2 mt-3 first:mt-0">
-                                                  {children}
-                                                </h3>
-                                              ),
-                                              p: ({ children }) => (
-                                                <p className="text-gray-700 leading-relaxed mb-4 last:mb-0 whitespace-pre-wrap">
-                                                  {children}
-                                                </p>
-                                              ),
-                                              ul: ({ children }) => (
-                                                <ul className="list-disc list-inside space-y-1 my-3 text-gray-700">
-                                                  {children}
-                                                </ul>
-                                              ),
-                                              ol: ({ children }) => (
-                                                <ol className="list-decimal list-inside space-y-1 my-3 text-gray-700">
-                                                  {children}
-                                                </ol>
-                                              ),
-                                              li: ({ children }) => (
-                                                <li className="text-gray-700 leading-relaxed">{children}</li>
-                                              ),
-                                              code: ({ children, className, ...props }) => {
-                                                const isInline = !className?.includes("language-")
-                                                if (isInline) {
-                                                  return (
-                                                    <code className="bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono text-gray-800 border">
-                                                      {children}
-                                                    </code>
-                                                  )
-                                                }
-                                                return (
-                                                  <div className="my-4">
-                                                    <pre className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-sm font-mono border">
-                                                      <code>{children}</code>
-                                                    </pre>
-                                                  </div>
-                                                )
-                                              },
-                                              pre: ({ children }) => (
-                                                <div className="my-4">
-                                                  <pre className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-sm font-mono border">
+                                        ) : (
+                                          <div className="prose prose-sm max-w-none">
+                                            <ReactMarkdown
+                                              components={{
+                                                p: ({ children }) => (
+                                                  <p className="text-gray-700 leading-relaxed mb-3 last:mb-0 whitespace-pre-wrap">
                                                     {children}
-                                                  </pre>
-                                                </div>
-                                              ),
-                                              blockquote: ({ children }) => (
-                                                <blockquote className="border-l-4 border-blue-300 pl-4 italic text-gray-600 my-4 bg-blue-50 py-3 rounded-r">
-                                                  {children}
-                                                </blockquote>
-                                              ),
-                                              hr: () => <hr className="border-gray-300 my-6" />,
-                                              strong: ({ children }) => (
-                                                <strong className="font-semibold text-gray-900">{children}</strong>
-                                              ),
-                                              em: ({ children }) => (
-                                                <em className="italic text-gray-800">{children}</em>
-                                              ),
-                                              a: ({ href, children }) => (
-                                                <a
-                                                  href={href}
-                                                  className="text-blue-600 underline hover:text-blue-800 transition-colors"
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
-                                                >
-                                                  {children}
-                                                </a>
-                                              ),
-                                              div: ({ children, className }) => {
-                                                if (className?.includes("thinking")) {
-                                                  return (
-                                                    <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 my-3">
-                                                      <div className="text-yellow-800 text-sm font-medium mb-1">
-                                                        Thinking
-                                                      </div>
-                                                      <div className="text-yellow-700 text-sm">{children}</div>
-                                                    </div>
-                                                  )
-                                                }
-                                                return <div className={className}>{children}</div>
-                                              },
-                                            }}
-                                          >
-                                            {removeCodeBlocks(message.content)}
-                                          </ReactMarkdown>
-                                          {extractCodeBlocks(message.content).length > 0 && (
-                                            <div className="mt-4 space-y-3">
-                                              {extractCodeBlocks(message.content).map((block, index) => (
-                                                <div key={index} className="relative">
-                                                  <div className="flex items-center justify-between bg-gray-800 text-gray-300 px-4 py-2 rounded-t-lg text-sm">
-                                                    <span className="font-mono">{block.language}</span>
+                                                  </p>
+                                                ),
+                                                ul: ({ children }) => (
+                                                  <ul className="list-disc list-inside space-y-1 my-2 text-gray-700">
+                                                    {children}
+                                                  </ul>
+                                                ),
+                                                ol: ({ children }) => (
+                                                  <ol className="list-decimal list-inside space-y-1 my-2 text-gray-700">
+                                                    {children}
+                                                  </ol>
+                                                ),
+                                                strong: ({ children }) => (
+                                                  <strong className="font-semibold text-gray-900">{children}</strong>
+                                                ),
+                                                code: ({ children }) => (
+                                                  <code className="bg-gray-100 px-1.5 py-0.5 rounded text-xs font-mono text-gray-800 border">
+                                                    {children}
+                                                  </code>
+                                                ),
+                                              }}
+                                            >
+                                              {hasCode ? removeCodeBlocks(message.content) : message.content}
+                                            </ReactMarkdown>
+
+                                            {(message.codeUpdated || hasCode) && (
+                                              <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-2">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  <div className="flex items-center gap-2">
+                                                    <span className="w-2 h-2 bg-emerald-500 rounded-full" />
+                                                    <span className="text-xs font-semibold text-emerald-900">
+                                                      {message.version
+                                                        ? `Prototype Saved (v${message.version})`
+                                                        : "Prototype Updated"}
+                                                    </span>
+                                                  </div>
+                                                  <div className="flex flex-wrap items-center gap-1.5">
                                                     <Button
                                                       size="sm"
-                                                      variant="ghost"
-                                                      className="h-6 px-2 text-xs text-gray-300 hover:text-white hover:bg-gray-700"
-                                                      onClick={() => navigator.clipboard.writeText(block.code)}
+                                                      className="h-7 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                                      onClick={() =>
+                                                        setPreviewUrl(
+                                                          `${(message.demoUrl || activeDemoUrl).split("?")[0]}?v=${Date.now()}`,
+                                                        )
+                                                      }
                                                     >
-                                                      <Copy className="w-3 h-3 mr-1" />
-                                                      Copy
+                                                      <Eye className="w-3.5 h-3.5 mr-1" />
+                                                      Preview Live
                                                     </Button>
+                                                    {messageRev && messageRev.id !== currentRevisionId && (
+                                                      <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        disabled={!!revertingId}
+                                                        className="h-7 px-2.5 text-xs border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                                                        onClick={() => handleRevertVersion(messageRev)}
+                                                      >
+                                                        <RotateCcw className="w-3 h-3 mr-1" />
+                                                        Restore v{messageRev.version}
+                                                      </Button>
+                                                    )}
+                                                    {hasCode && (
+                                                      <Button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        className="h-7 px-2 text-xs text-emerald-800 hover:bg-emerald-100"
+                                                        onClick={() => toggleCodeExpanded(message.id)}
+                                                      >
+                                                        <Code className="w-3.5 h-3.5 mr-1" />
+                                                        {isExpanded ? "Hide HTML" : "View HTML"}
+                                                        {isExpanded ? (
+                                                          <ChevronUp className="w-3 h-3 ml-1" />
+                                                        ) : (
+                                                          <ChevronDown className="w-3 h-3 ml-1" />
+                                                        )}
+                                                      </Button>
+                                                    )}
                                                   </div>
-                                                  <pre className="bg-gray-900 text-gray-100 p-4 rounded-b-lg overflow-x-auto text-sm font-mono border-t border-gray-700">
-                                                    <code>{block.code}</code>
-                                                  </pre>
                                                 </div>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <p className="text-sm leading-relaxed">{message.content}</p>
-                                  )}
-                                </>
-                              )}
 
-                              <div className="flex items-center justify-between mt-2">
-                                <p className={`text-xs ${message.role === "user" ? "text-red-100" : "text-gray-500"}`}>
-                                  {formatTimestamp(message.createdAt)}
-                                </p>
-
-                                <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
-                                  {message.role === "user" && !message.isStreaming && (
-                                    <Button
-                                      onClick={() => handleEditMessage(message.id, message.content)}
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-7 w-7 p-0 hover:bg-blue-100 hover:text-blue-600 transition-colors"
-                                      title="Edit message"
-                                    >
-                                      <Edit2 className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                  <Button
-                                    onClick={() => handleCopyMessage(message.content, message.id)}
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-7 w-7 p-0 hover:bg-gray-100 transition-colors"
-                                    title="Copy message"
-                                  >
-                                    {copiedMessageId === message.id ? (
-                                      <Check className="w-3.5 h-3.5 text-green-600" />
+                                                {hasCode && isExpanded && (
+                                                  <div className="space-y-2 pt-1">
+                                                    {codeBlocks.map((block, index) => (
+                                                      <div key={index} className="relative">
+                                                        <div className="flex items-center justify-between bg-gray-800 text-gray-300 px-3 py-1.5 rounded-t-lg text-xs">
+                                                          <span className="font-mono">{block.language}</span>
+                                                          <Button
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            className="h-6 px-2 text-xs text-gray-300 hover:text-white hover:bg-gray-700"
+                                                            onClick={() => navigator.clipboard.writeText(block.code)}
+                                                          >
+                                                            <Copy className="w-3 h-3 mr-1" />
+                                                            Copy
+                                                          </Button>
+                                                        </div>
+                                                        <pre className="bg-gray-900 text-gray-100 p-3 rounded-b-lg overflow-x-auto max-h-64 text-xs font-mono border-t border-gray-700">
+                                                          <code>{block.code}</code>
+                                                        </pre>
+                                                      </div>
+                                                    ))}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
                                     ) : (
-                                      <Copy className="w-3.5 h-3.5" />
+                                      <p className="text-sm leading-relaxed">{message.content}</p>
                                     )}
-                                  </Button>
-                                  {message.demoUrl && (
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-6 px-2 text-xs"
-                                      onClick={() => window.open(message.demoUrl, "_blank")}
-                                    >
-                                      <ExternalLink className="h-3 w-3 mr-1" />
-                                      View
-                                    </Button>
-                                  )}
-                                </div>
-                              </div>
-                            </CardContent>
-                          </Card>
-                        </div>
+                                  </>
+                                )}
 
-                        {message.role === "user" && (
-                          <div className="w-8 h-8 bg-gray-300 rounded-full flex items-center justify-center flex-shrink-0">
-                            <User className="w-4 h-4 text-gray-600" />
+                                <div className="flex items-center justify-between mt-2">
+                                  <p className={`text-xs ${message.role === "user" ? "text-red-100" : "text-gray-500"}`}>
+                                    {formatTimestamp(message.createdAt)}
+                                  </p>
+
+                                  <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                                    {message.role === "user" && !message.isStreaming && (
+                                      <Button
+                                        onClick={() => handleEditMessage(message.id, message.content)}
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-7 w-7 p-0 hover:bg-red-800/30 transition-colors"
+                                        title="Edit message"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                      </Button>
+                                    )}
+                                    <Button
+                                      onClick={() => handleCopyMessage(message.content, message.id)}
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 w-7 p-0 hover:bg-gray-100 transition-colors"
+                                      title="Copy message"
+                                    >
+                                      {copiedMessageId === message.id ? (
+                                        <Check className="w-3.5 h-3.5 text-green-600" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </Button>
+                                    {message.demoUrl && (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 px-2 text-xs"
+                                        onClick={() => window.open(message.demoUrl, "_blank")}
+                                        title="Open in new tab"
+                                      >
+                                        <ExternalLink className="h-3 w-3 mr-1" />
+                                        Tab
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              </CardContent>
+                            </Card>
                           </div>
-                        )}
-                      </div>
-                    ))
+
+                          {message.role === "user" && (
+                            <div className="w-8 h-8 bg-gray-300 rounded-full flex items-center justify-center flex-shrink-0">
+                              <User className="w-4 h-4 text-gray-600" />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })
                   )}
                 </div>
               </div>
             </div>
           )}
 
-          {isInitialState && messages.length === 0 && (
+          {/* Quick modification suggestions */}
+          {!isLoading && messages.length <= 1 && (
             <div className="px-4 pb-2 flex-shrink-0">
-              <div className="flex gap-3 pb-2 overflow-x-auto">
+              <div className="flex gap-2 pb-1 overflow-x-auto">
                 <Button
                   variant="outline"
-                  className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
-                  onClick={() =>
-                    handleQuickAction("Create a modern, responsive version of this prototype with better UX")
-                  }
+                  size="sm"
+                  className="rounded-full text-xs text-gray-600 border-gray-300 bg-white whitespace-nowrap flex-shrink-0"
+                  onClick={() => setInput("What features and sections are currently in this prototype?")}
                 >
-                  Modernize Design
+                  Inspect Current UI
                 </Button>
                 <Button
                   variant="outline"
-                  className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
-                  onClick={() => handleQuickAction("Add authentication and user management features")}
+                  size="sm"
+                  className="rounded-full text-xs text-gray-600 border-gray-300 bg-white whitespace-nowrap flex-shrink-0"
+                  onClick={() => setInput("Improve the visual hierarchy, add interactive filters, and polish card hover effects.")}
                 >
-                  Add Auth
+                  Polish UI & Filters
                 </Button>
                 <Button
                   variant="outline"
-                  className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
-                  onClick={() => handleQuickAction("Integrate with a database and add CRUD operations")}
+                  size="sm"
+                  className="rounded-full text-xs text-gray-600 border-gray-300 bg-white whitespace-nowrap flex-shrink-0"
+                  onClick={() => setInput("Add an interactive modal form and live feedback toast when clicking the primary action.")}
                 >
-                  Add Database
-                </Button>
-                <Button
-                  variant="outline"
-                  className="rounded-full px-6 py-2 text-sm text-gray-600 border-gray-300 bg-transparent whitespace-nowrap flex-shrink-0"
-                  onClick={() => handleQuickAction("Deploy this as a production-ready application")}
-                >
-                  Deploy App
+                  Add Interactive Modal
                 </Button>
               </div>
             </div>
@@ -968,7 +1148,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           </div>
         )}
 
-        <div className="p-5 pb-8 bg-white border-t border-gray-200 flex-shrink-0 mb-16 lg:mb-0">
+        <div className="p-4 pb-6 bg-white border-t border-gray-200 flex-shrink-0 mb-16 lg:mb-0">
           <div className="flex items-center gap-3 bg-gray-100 rounded-full px-4 py-1.5">
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -989,7 +1169,7 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyPress}
-              placeholder="Ask Yve to modify your prototype..."
+              placeholder="Ask Yve about this prototype or request UI/code changes..."
               className="flex-1 bg-transparent border-none outline-none text-gray-900 placeholder:text-gray-500"
               disabled={isSending}
             />
@@ -1004,6 +1184,14 @@ export function V0ChatModal({ isOpen, onClose, prototype, onNewDemo }: V0ChatMod
           </div>
         </div>
       </div>
+
+      {previewUrl && (
+        <WebBrowserModal
+          url={previewUrl}
+          onClose={() => setPreviewUrl(null)}
+          fileName={`${prototype.title} (${currentRevision ? `v${currentRevision.version}` : "Preview"})`}
+        />
+      )}
     </div>
   )
 }

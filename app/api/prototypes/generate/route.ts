@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createClient as createSupabaseClient } from "@supabase/supabase-js"
 import { generateInteractivePrototypeUI } from "@/lib/gemini"
+import { guardTextInput, sanitizeString } from "@/lib/security"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -14,11 +15,52 @@ export async function POST(request: NextRequest) {
   try {
     console.log("[PROTOTYPES-API] Prototype Generation Request")
     const body = await request.json()
-    let { prompt, title, description, category = "Fintech", priority = "Medium", trendId, userId } = body
+    let {
+      prompt,
+      title,
+      description,
+      category = "Fintech",
+      priority = "Medium",
+      trendId,
+      userId,
+      prototypeId: requestedPrototypeId,
+    } = body
 
     if (!prompt) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 })
     }
+
+    const guardedPrompt = guardTextInput({
+      value: prompt,
+      fieldName: "prompt",
+      maxLength: 5000,
+      rejectOverLimit: true,
+    })
+    if (!guardedPrompt.ok) return NextResponse.json({ error: guardedPrompt.error }, { status: 400 })
+    prompt = guardedPrompt.value
+
+    const guardedTitle = guardTextInput({
+      value: title,
+      fieldName: "title",
+      maxLength: 5000,
+      allowEmpty: true,
+    })
+    if (!guardedTitle.ok) return NextResponse.json({ error: guardedTitle.error }, { status: 400 })
+    title = guardedTitle.value
+
+    const guardedDescription = guardTextInput({
+      value: description,
+      fieldName: "description",
+      maxLength: 5000,
+      allowEmpty: true,
+    })
+    if (!guardedDescription.ok) return NextResponse.json({ error: guardedDescription.error }, { status: 400 })
+    description = guardedDescription.value
+
+    if (typeof category === "string") category = sanitizeString(category, { maxLength: 5000 })
+    if (typeof priority === "string") priority = sanitizeString(priority, { maxLength: 5000 })
+    if (typeof trendId === "string") trendId = sanitizeString(trendId, { maxLength: 5000 })
+    if (typeof userId === "string") userId = sanitizeString(userId, { maxLength: 5000 })
 
     // Sanitize prompt to eliminate any BPI mentions
     const cleanPrompt = prompt
@@ -40,22 +82,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Check for existing prototype with same title/user
-    let existingQuery = supabaseAdmin
-      .from("prototypes")
-      .select("id, status")
-      .eq("title", title || "Generated Prototype")
+    // Check for existing prototype by explicit ID (retry) or same title/user
+    let existingPrototype: { id: string; status: string } | null = null
 
-    if (userId) {
-      existingQuery = existingQuery.eq("user_id", userId)
-    } else {
-      existingQuery = existingQuery.is("user_id", null)
+    if (typeof requestedPrototypeId === "string" && requestedPrototypeId.trim()) {
+      const { data } = await supabaseAdmin
+        .from("prototypes")
+        .select("id, status")
+        .eq("id", requestedPrototypeId.trim())
+        .maybeSingle()
+      existingPrototype = data
     }
 
-    const { data: existingPrototype } = await existingQuery
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle()
+    if (!existingPrototype) {
+      let existingQuery = supabaseAdmin
+        .from("prototypes")
+        .select("id, status")
+        .eq("title", title || "Generated Prototype")
+
+      if (userId) {
+        existingQuery = existingQuery.eq("user_id", userId)
+      } else {
+        existingQuery = existingQuery.is("user_id", null)
+      }
+
+      const { data } = await existingQuery
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      existingPrototype = data
+    }
 
     let prototypeId: string
     let isUpdate = false
@@ -96,8 +152,8 @@ export async function POST(request: NextRequest) {
       prototypeId = prototype.id
     }
 
-    // Fire generation in the background
-    generatePrototypeAsync({
+    // Complete generation before returning so serverless runtimes (e.g. Vercel) do not terminate prematurely
+    await generatePrototypeAsync({
       prototypeId,
       prompt: cleanPrompt,
       title: title || "Generated Prototype",
@@ -156,11 +212,15 @@ async function generatePrototypeAsync(params: {
     console.log("[PROTOTYPES-GEMINI] Database updated with ready status and preview URL")
   } catch (error: any) {
     console.error("[PROTOTYPES-GEMINI] Generation failed:", error)
+    const rawMsg = error instanceof Error ? error.message : "Failed to generate prototype UI"
+    const cleanMsg = rawMsg.includes("503 Service Unavailable")
+      ? "AI service is experiencing temporary high demand (503). Please click Retry Generation in a moment."
+      : rawMsg.replace(/https:\/\/generativelanguage\.googleapis\.com[^\s\]]+/g, "Gemini API")
     await supabaseAdmin
       .from("prototypes")
       .update({
         status: "Failed",
-        error_message: error instanceof Error ? error.message : "Failed to generate prototype UI",
+        error_message: cleanMsg,
         generation_completed_at: new Date().toISOString(),
       })
       .eq("id", prototypeId)
@@ -211,6 +271,26 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ success: true, prototypes: prototypes || [] })
   } catch (error: any) {
     console.error("[PROTOTYPES-API] GET error:", error)
+    return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 })
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const { searchParams } = new URL(request.url)
+    const id = searchParams.get("id")
+    if (!id) {
+      return NextResponse.json({ error: "Prototype id is required" }, { status: 400 })
+    }
+
+    const { error } = await supabaseAdmin.from("prototypes").delete().eq("id", id)
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+
+    return NextResponse.json({ success: true })
+  } catch (error: any) {
+    console.error("[PROTOTYPES-API] DELETE error:", error)
     return NextResponse.json({ error: error?.message || "Internal server error" }, { status: 500 })
   }
 }
