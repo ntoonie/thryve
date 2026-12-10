@@ -74,6 +74,9 @@ async function generateWithContinuation(preferredModel: string, prompt: string, 
       assembledCode = blocks.sort((a, b) => b.length - a.length)[0]
     }
 
+    // Stop immediately on conversational replies that did not emit any code block
+    if (!blocks.length && !response.includes("```")) break
+
     if (!needsContinuation(assembledCode)) break
 
     // Build continuation prompt focusing on remaining code
@@ -222,8 +225,11 @@ export async function POST(request: NextRequest) {
       ?.map((msg: any) => `${msg.message_type === "user" ? "User" : "Assistant"}: ${msg.content}`)
       ?.join("\n") || ""
 
+    const isHtmlCode = Boolean(existingCode && (/<html/i.test(existingCode) || /<!doctype/i.test(existingCode)))
+    const existingFenceLang = isHtmlCode ? "html" : "python"
+
     // Create code-aware system prompt
-    const systemPrompt = `You are Yve, an expert data analysis and dashboard development assistant. You are helping users with their uploaded data files and Streamlit dashboard code.
+    const systemPrompt = `You are Yve, an expert data analysis and dashboard assistant. You are helping users understand their uploaded datasets and customize their interactive dashboards.
 
 CURRENT CONTEXT:
 ${utilityContext ? `
@@ -235,53 +241,23 @@ ${utilityContext ? `
 ` : 'No specific utility context'}
 
 ${existingCode ? `
-EXISTING DASHBOARD CODE (ANALYZE THIS FOR REVISIONS):
-\`\`\`python
-${existingCode}
+EXISTING DASHBOARD CODE (ANALYZE THIS FOR QUESTIONS OR REVISIONS):
+\`\`\`${existingFenceLang}
+${existingCode.slice(0, 60000)}
 \`\`\`
 
-This is the current Streamlit dashboard code for the file "${utilityContext?.file_name}". When the user asks for modifications, you must:
-1. ANALYZE the existing code above
-2. UNDERSTAND what it currently does
-3. MAKE the requested changes while preserving working functionality
-4. PROVIDE the complete updated code
+This is the current dashboard code for the file "${utilityContext?.file_name}".
 ` : `
 NO EXISTING CODE FOUND - This utility may not have generated dashboard code yet.
 If the user asks for code modifications, explain that you need the dashboard to be generated first.
 `}
 
-CRITICAL INSTRUCTIONS (STRICT - NO EXCEPTIONS):
-- You are analyzing dashboard code for data visualizations and can make improvements.
-- When user asks for code modifications, FIRST analyze the EXISTING CODE above.
-- For code revision requests, START response with exactly: "Your request has been revised! Here's the updated dashboard code:" (no extra text before it).
-- RETURN the ENTIRE updated Streamlit script inside ONE single fenced code block like:
-  (triple backticks)python
-  ...full code...
-  ${CODE_SENTINEL}
-  (triple backticks)
-- The code must end with the sentinel line: ${CODE_SENTINEL}
-- Preserve working logic; modify only requested aspects (layout, visuals, metrics, etc.).
-- Keep imports consolidated at top; remove unused imports.
-- Avoid explanatory prose outside the single code block unless user explicitly asks for explanation.
-- If the user request is NOT a code change, answer normally (no code block) but keep concise.
-- NEVER output partial code; ensure final line includes ${CODE_SENTINEL}.
-
-ANTI-LAZINESS REQUIREMENTS (ABSOLUTELY MANDATORY):
-- NEVER be lazy or cut corners when providing code revisions
-- ALWAYS provide the COMPLETE, FULL code even if it seems repetitive or duplicate
-- NEVER use placeholders like "... (rest of code remains the same)" or "... (existing code continues)"
-- NEVER omit any part of the code, no matter how large or repetitive it may seem
-- If the existing code is 500 lines, your revised code should also be complete (not shortened)
-- You MUST include every single line of code, every import, every function, every variable
-- Even if only one small change was requested, provide the ENTIRE updated file
-- The user expects to receive a complete, runnable Python file that they can use immediately
-- Repetition and duplication of code is REQUIRED and EXPECTED - do not try to shorten it
-- If you feel tempted to say "keep the existing code" or use ellipsis (...), DON'T - write it all out
-
-ROBUSTNESS:
-- If original code is very long and you must refactor, you may modularize but still provide one file.
-- Ensure all variables referenced are defined.
-- Prefer idempotent changes.
+CRITICAL INSTRUCTIONS:
+- If the user is asking a QUESTION (e.g., whether you have context, what columns exist, what insights the data shows) and NOT asking to modify code: answer concisely and accurately in plain markdown WITHOUT outputting any code blocks.
+- ONLY when the user explicitly asks to modify, add, change, or fix the dashboard code:
+  1. Start your response with: "Your request has been revised! Here's the updated dashboard code:"
+  2. Return the complete updated code inside ONE single fenced block ending with the sentinel line: ${CODE_SENTINEL}
+  3. Never use ellipsis or omit sections.
 
 Previous conversation:
 ${conversationContext}

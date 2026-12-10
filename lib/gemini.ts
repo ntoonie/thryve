@@ -55,7 +55,7 @@ export async function generateWithFallback(
         systemInstruction: systemInstruction || undefined,
         generationConfig: {
           temperature: config.temperature ?? 0.7,
-          maxOutputTokens: config.maxOutputTokens ?? 8192,
+          maxOutputTokens: config.maxOutputTokens ?? 16384,
           topP: config.topP ?? 0.9,
           responseMimeType: config.responseMimeType,
         },
@@ -201,7 +201,7 @@ Ensure all views, tabs, modal actions, and interactive widgets are fully coded a
 
   let generatedHtml = await generateWithFallback(userPrompt, systemPrompt, {
     temperature: 0.7,
-    maxOutputTokens: 8192,
+    maxOutputTokens: 32768,
   })
 
   // Strip code fences if the model included them
@@ -239,9 +239,10 @@ CRITICAL SPECIFICATIONS:
    - Data Table: Preview of the top 6-8 sample rows with styled Tailwind table.
    - AI Insights Panel: 3 concise bullet findings and strategic business recommendations.
 4. DATA EFFICIENCY & SCRIPT INTEGRITY (CRITICAL TO AVOID TRUNCATION):
-   - DO NOT serialize the entire raw CSV or write large raw JS arrays (e.g. no huge rawData arrays).
-   - Pre-aggregate the data in your thought process and directly pass concise labels (max 5-8 items) and aggregated number arrays into each Chart.js dataset config.
-   - Keep scripts concise and modular.
+   - DO NOT write huge hand-coded HTML <tr> table blocks or raw full-CSV arrays.
+   - Store at most 6 compact sample row objects in a small JS array \`const sampleRows = [...]\` and render the preview table dynamically in JS.
+   - Pre-aggregate chart labels (max 5-8 items) and numeric totals directly inside each Chart.js dataset config.
+   - Keep HTML/CSS concise using Tailwind classes only; avoid verbose inline SVG/CSS bloat.
    - YOU MUST ALWAYS cleanly close all script tags and HTML tags: </script></body></html>. Never leave unfinished code.
 5. BRANDING: Dark executive theme (slate-900 / zinc-900 background) with clean typography and rounded cards.`
 
@@ -249,11 +250,11 @@ CRITICAL SPECIFICATIONS:
 Data Sample (Headers & Rows):
 ${csvSample}
 
-Generate a complete, fully-functioning executive dashboard with 4 Chart.js charts. Ensure all charts are fully instantiated and the HTML closes cleanly with </html>.`
+Generate a complete, concise, fully-functioning executive dashboard with 4 Chart.js charts. Ensure all charts are instantiated via \`new Chart(...)\` and the HTML closes cleanly with </html>.`
 
   let generatedHtml = await generateWithFallback(userPrompt, systemPrompt, {
     temperature: 0.4,
-    maxOutputTokens: 8192,
+    maxOutputTokens: 32768,
   })
 
   generatedHtml = generatedHtml
