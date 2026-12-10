@@ -116,7 +116,7 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
     <main className="relative min-h-dvh w-full overflow-hidden">
       {/* Background image (no stretch) */}
       <img
-        src="assets/lucky.svg"
+        src="/assets/Lucky.svg"
         alt="Background of people collaborating"
         className="pointer-events-none absolute inset-0 h-full w-full object-cover"
       />
@@ -131,7 +131,7 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
         {/* Header */}
         <header className="flex flex-col items-center justify-center pt-6 sm:pt-8">
           <img
-            src="assets/thryvewithus.svg"
+            src="/assets/thryvewithus.svg"
             alt="thryve with Us"
             className="mx-auto h-auto w-[clamp(170px,50vw,240px)]"
           />
@@ -333,8 +333,8 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
               "my-0 h-[clamp(42px,10.8vw,48px)] w-full rounded-full text-[clamp(14px,4vw,16px)] font-semibold shadow-sm transition-all relative z-20",
               "disabled:cursor-not-allowed",
               isFormComplete && !isLoading
-                ? "bg-gradient-to-r from-red-700 via-red-600 to-orange-500 text-white hover:shadow-lg cursor-pointer"
-                : "bg-zinc-100 text-zinc-600 ring-1 ring-zinc-300 cursor-not-allowed",
+                ? "bg-[#CF0306] text-white hover:bg-[#B00205] hover:shadow-lg cursor-pointer"
+                : "bg-[#CF0306] text-white cursor-not-allowed",
             ].join(" ")}
           >
             {isLoading ? "Creating Account..." : "Create Account"}
@@ -359,12 +359,12 @@ export default function RegisterScreen({ onRegister, onSwitchToLogin }: Register
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-0">
         <div className="relative">
           <img
-            src="assets/Ellipse_202.svg"
+            src="/assets/Ellipse_202.svg"
             alt="Decorative curved footer shape"
             className="absolute bottom-0 left-0 w-[120%] max-w-none"
           />
           <img
-            src="assets/happier.svg"
+            src="/assets/HAPPIER.svg"
             alt="Winking mascot"
             className="absolute bottom-0 right-0 z-10 h-[210px] w-auto sm:h-[230px]"
           />
